@@ -114,9 +114,19 @@ fn a_tab_let_go_on_the_desktop_gets_a_new_window_under_the_pointer() {
     assert_eq!(app.window_count(), 3);
     let new = app.windows.others.last().expect("a new window");
     assert_eq!(ids(&new.ui.views), vec![c]);
-    // Placed so the pointer is where it was in the first window: (300, 1000) − (300, 970).
+    // Placed so the pointer is where it was in the first window: (300, 1000) − (300, 970),
+    // unless a monitor the system knows of is there (on Windows the test machine's own): then it
+    // is kept inside that monitor's usable area, as every new window is.
     let placed = new.geometry.pos.expect("a position");
-    assert!((placed - pos2(0.0, 30.0)).length() < 0.01, "{placed:?}");
+    match crate::platform::monitors::monitor_at(pos2(300.0, 1000.0) * app.windows.root_ppp) {
+        None => assert!((placed - pos2(0.0, 30.0)).length() < 0.01, "{placed:?}"),
+        Some(m) => {
+            let ppp = app.windows.root_ppp;
+            let work = Rect::from_min_max((m.work.min.to_vec2() / ppp).to_pos2(), (m.work.max.to_vec2() / ppp).to_pos2());
+            let r = Rect::from_min_size(placed, new.geometry.size);
+            assert!(work.expand(0.5).contains_rect(r), "{r:?} inside {work:?}");
+        }
+    }
     // The second window's only tab, on the desktop: nothing.
     let mut h = app_with_tabs();
     let app = h.state_mut();
