@@ -48,16 +48,15 @@ impl PdfCraftApp {
         }
         // Wait (a bounded number of passes) for the first window's frame: a restored window is
         // kept on its monitor title bar and all.
-        if self.win.frame.inner.is_none() || self.win.frame.outer.is_none() {
-            if let Some(plan) = self.restoring.as_mut()
-                && plan.waited < FRAME_WAIT
-            {
-                plan.waited += 1;
-                if let Some(ctx) = &self.ctx {
-                    ctx.request_repaint();
-                }
-                return;
+        if (self.win.frame.inner.is_none() || self.win.frame.outer.is_none())
+            && let Some(plan) = self.restoring.as_mut()
+            && plan.waited < FRAME_WAIT
+        {
+            plan.waited += 1;
+            if let Some(ctx) = &self.ctx {
+                ctx.request_repaint();
             }
+            return;
         }
         let Some(plan) = self.restoring.take() else { return };
         // One window here: everything stays in the first, which is the fallback (T-4).
