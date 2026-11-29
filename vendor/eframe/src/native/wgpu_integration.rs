@@ -9,6 +9,8 @@ use core::{cell::RefCell, num::NonZeroU32};
 use std::{rc::Rc, sync::Arc, time::Instant};
 
 use egui_winit::ActionRequested;
+
+use super::idle_frame::{IdleFrame, TextureLog};
 use parking_lot::Mutex;
 use raw_window_handle::{HasDisplayHandle as _, HasWindowHandle as _};
 use winit::{
@@ -93,6 +95,12 @@ pub struct SharedState {
 
     /// Passed on to each [`egui_winit::State`]. See [`NativeOptions::clipboard_shortcuts`].
     clipboard_shortcuts: bool,
+
+    /// When each texture last changed, for leaving out unchanged immediate frames.
+    texture_log: TextureLog,
+
+    /// Set by the painter when a frame was not presented (a surface error).
+    frame_lost: Arc<core::sync::atomic::AtomicBool>,
 }
 
 pub type Viewports = egui::OrderedViewportIdMap<Viewport>;
@@ -117,6 +125,9 @@ pub struct Viewport {
 
     /// `window` and `egui_winit` are initialized together.
     egui_winit: Option<egui_winit::State>,
+
+    /// For an immediate viewport: what it last presented (see [`IdleFrame`]).
+    idle: IdleFrame,
 }
 
 impl Drop for Viewport {
@@ -233,6 +244,17 @@ impl<'app> WgpuWinitApp<'app> {
             && create_new.display_handle.is_none()
         {
             create_new.display_handle = Some(Box::new(event_loop.owned_display_handle()));
+        }
+        // Every frame the surface didn't present goes through `on_surface_status`: note it, so
+        // an immediate viewport doesn't take that frame as shown.
+        let frame_lost = Arc::new(core::sync::atomic::AtomicBool::new(false));
+        {
+            let inner = Arc::clone(&wgpu_options.on_surface_status);
+            let lost = Arc::clone(&frame_lost);
+            wgpu_options.on_surface_status = Arc::new(move |status| {
+                lost.store(true, core::sync::atomic::Ordering::Relaxed);
+                inner(status)
+            });
         }
         let mut painter = pollster::block_on(egui_wgpu::winit::Painter::new(
             egui_ctx.clone(),
@@ -364,6 +386,7 @@ impl<'app> WgpuWinitApp<'app> {
                 window: Some(window),
                 egui_winit: Some(egui_winit),
                 pending_delta: Default::default(),
+                idle: Default::default(),
             },
         );
 
@@ -375,6 +398,8 @@ impl<'app> WgpuWinitApp<'app> {
             focused_viewport: Some(ViewportId::ROOT),
             resized_viewport: None,
             clipboard_shortcuts: self.native_options.clipboard_shortcuts,
+            texture_log: TextureLog::default(),
+            frame_lost,
         }));
 
         {
@@ -648,14 +673,18 @@ impl WgpuWinitRunning<'_> {
             } = &mut *shared_lock;
 
             if viewport_id != ViewportId::ROOT {
-                let Some(viewport) = viewports.get(&viewport_id) else {
+                let Some(viewport) = viewports.get_mut(&viewport_id) else {
                     return Ok(EventResult::Wait);
                 };
 
                 if viewport.viewport_ui_cb.is_none() {
+                    // Something asked for this window (the system, input, a repaint request
+                    // for it): its next frame is painted, even if it looks the same.
+                    viewport.idle.ask();
+                    let parent = viewport.ids.parent;
                     // This will only happen if this is an immediate viewport.
                     // That means that the viewport cannot be rendered by itself and needs his parent to be rendered.
-                    if let Some(viewport) = viewports.get(&viewport.ids.parent)
+                    if let Some(viewport) = viewports.get(&parent)
                         && let Some(window) = viewport.window.as_ref()
                     {
                         return Ok(EventResult::RepaintNext(window.id()));
@@ -783,6 +812,7 @@ impl WgpuWinitRunning<'_> {
             viewports,
             painter,
             viewport_from_window,
+            texture_log,
             ..
         } = &mut *shared_mut;
 
@@ -794,6 +824,7 @@ impl WgpuWinitRunning<'_> {
             mut viewport_output,
         } = full_output;
 
+        texture_log.note(&textures_delta);
         pending_deltas.append(textures_delta);
 
         remove_viewports_not_in(viewports, painter, viewport_from_window, &viewport_output);
@@ -1031,6 +1062,9 @@ impl WgpuWinitRunning<'_> {
                         shared.painter.on_window_resize_state_change(id, true);
                     }
                     shared.painter.on_window_resized(id, width, height);
+                    if let Some(viewport) = shared.viewports.get_mut(&id) {
+                        viewport.idle.ask();
+                    }
                     repaint_asap = true;
                 }
             }
@@ -1040,6 +1074,16 @@ impl WgpuWinitRunning<'_> {
                     && let Some(viewport) = shared.viewports.get_mut(&viewport_id)
                 {
                     viewport.info.occluded = Some(*is_occluded);
+                    // Uncovered: what it shows may be gone.
+                    viewport.idle.ask();
+                }
+            }
+
+            winit::event::WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(viewport_id) = viewport_id
+                    && let Some(viewport) = shared.viewports.get_mut(&viewport_id)
+                {
+                    viewport.idle.ask();
                 }
             }
 
@@ -1172,6 +1216,8 @@ impl Viewport {
                 self.egui_winit = Some(egui_winit);
 
                 egui_winit::update_viewport_info(&mut self.info, egui_ctx, &window, true);
+                // A new window (or one recreated after a suspend) shows nothing yet.
+                self.idle = IdleFrame::default();
                 self.window = Some(window);
             }
             Err(err) => {
@@ -1304,6 +1350,8 @@ fn render_immediate_viewport(
         viewports,
         painter,
         viewport_from_window,
+        texture_log,
+        frame_lost,
         ..
     } = &mut *shared_mut;
 
@@ -1311,6 +1359,7 @@ fn render_immediate_viewport(
         warn!("Viewport disappeared unexpectedly!");
         return;
     };
+    texture_log.note(&textures_delta);
     viewport.pending_delta.append(textures_delta);
 
     viewport.info.events.clear(); // they should have been processed
@@ -1318,27 +1367,50 @@ fn render_immediate_viewport(
         return;
     };
 
-    {
-        profiling::scope!("set_window");
-        if let Err(err) = pollster::block_on(painter.set_window(ids.this, Some(Arc::clone(window))))
-        {
-            log::error!(
-                "when rendering viewport_id={:?}, set_window Error {err}",
-                ids.this
-            );
-        }
-    }
-
-    let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
-    painter.paint_and_update_textures(
-        ids.this,
+    // A frame showing what the window shows already is not painted (see `IdleFrame`).
+    let size_in_pixels: [u32; 2] = window.inner_size().into();
+    if viewport.idle.unchanged(
         pixels_per_point,
-        [0.0, 0.0, 0.0, 0.0],
-        &clipped_primitives,
-        &mut viewport.pending_delta,
-        vec![],
-        window,
-    );
+        size_in_pixels,
+        &shapes,
+        &viewport.pending_delta,
+        texture_log,
+    ) {
+        profiling::scope!("unchanged frame");
+    } else {
+        {
+            profiling::scope!("set_window");
+            if let Err(err) =
+                pollster::block_on(painter.set_window(ids.this, Some(Arc::clone(window))))
+            {
+                log::error!(
+                    "when rendering viewport_id={:?}, set_window Error {err}",
+                    ids.this
+                );
+            }
+        }
+
+        let kept = shapes.clone();
+        let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
+        frame_lost.store(false, core::sync::atomic::Ordering::Relaxed);
+        painter.paint_and_update_textures(
+            ids.this,
+            pixels_per_point,
+            [0.0, 0.0, 0.0, 0.0],
+            &clipped_primitives,
+            &mut viewport.pending_delta,
+            vec![],
+            window,
+        );
+        let presented = !frame_lost.swap(false, core::sync::atomic::Ordering::Relaxed);
+        viewport.idle.painted(
+            pixels_per_point,
+            size_in_pixels,
+            kept,
+            presented,
+            texture_log,
+        );
+    }
 
     // As in the regular frame path, an `IMEAllowed` command must take effect before this
     // pass publishes surrounding text.
@@ -1490,6 +1562,7 @@ fn initialize_or_update_viewport<'a>(
                 window: None,
                 egui_winit: None,
                 pending_delta: Default::default(),
+                idle: Default::default(),
             })
         }
 

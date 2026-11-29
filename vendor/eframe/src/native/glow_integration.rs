@@ -8,6 +8,7 @@
 #![expect(clippy::undocumented_unsafe_blocks)]
 #![expect(clippy::unwrap_used)]
 
+use super::idle_frame::{IdleFrame, TextureLog};
 use core::{cell::RefCell, num::NonZeroU32};
 use std::{rc::Rc, sync::Arc, time::Instant};
 
@@ -129,6 +130,9 @@ struct GlutinWindowContext {
     window_from_viewport: OrderedViewportIdMap<WindowId>,
 
     focused_viewport: Option<ViewportId>,
+
+    /// When each texture last changed, for leaving out unchanged immediate frames.
+    texture_log: TextureLog,
 }
 
 struct Viewport {
@@ -151,6 +155,9 @@ struct Viewport {
     gl_surface: Option<glutin::surface::Surface<glutin::surface::WindowSurface>>,
     window: Option<Arc<Window>>,
     egui_winit: Option<egui_winit::State>,
+
+    /// For an immediate viewport: what it last presented (see [`IdleFrame`]).
+    idle: IdleFrame,
 }
 
 impl Viewport {
@@ -654,7 +661,15 @@ impl GlowWinitRunning<'_> {
         frame_timer.start();
 
         {
-            let glutin = self.glutin.borrow();
+            let mut glutin = self.glutin.borrow_mut();
+            if viewport_id != ViewportId::ROOT
+                && let Some(viewport) = glutin.viewports.get_mut(&viewport_id)
+                && viewport.viewport_ui_cb.is_none()
+            {
+                // Something asked for this window (the system, input, a repaint request for
+                // it): its next frame is painted, even if it looks the same.
+                viewport.idle.ask();
+            }
             let viewport = &glutin.viewports[&viewport_id];
             let is_immediate = viewport.viewport_ui_cb.is_none();
             if is_immediate && viewport_id != ViewportId::ROOT {
@@ -839,6 +854,7 @@ impl GlowWinitRunning<'_> {
             pixels_per_point,
             mut viewport_output,
         } = full_output;
+        glutin.texture_log.note(&textures_delta);
         pending_deltas.append(textures_delta);
 
         glutin.remove_viewports_not_in(&viewport_output);
@@ -1058,6 +1074,9 @@ impl GlowWinitRunning<'_> {
                 {
                     repaint_asap = true;
                     glutin.resize(viewport_id, *physical_size);
+                    if let Some(viewport) = glutin.viewports.get_mut(&viewport_id) {
+                        viewport.idle.ask();
+                    }
                 }
             }
 
@@ -1066,6 +1085,16 @@ impl GlowWinitRunning<'_> {
                     && let Some(viewport) = glutin.viewports.get_mut(&viewport_id)
                 {
                     viewport.info.occluded = Some(*is_occluded);
+                    // Uncovered: what it shows may be gone.
+                    viewport.idle.ask();
+                }
+            }
+
+            winit::event::WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(viewport_id) = viewport_id
+                    && let Some(viewport) = glutin.viewports.get_mut(&viewport_id)
+                {
+                    viewport.idle.ask();
                 }
             }
 
@@ -1330,6 +1359,7 @@ impl GlutinWindowContext {
                 info: viewport_info,
                 actions_requested: Default::default(),
                 pending_delta: Default::default(),
+                idle: Default::default(),
                 viewport_ui_cb: None,
                 gl_surface: None,
                 window: window.map(Arc::new),
@@ -1355,6 +1385,7 @@ impl GlutinWindowContext {
             clipboard_shortcuts: native_options.clipboard_shortcuts,
             window_from_viewport,
             focused_viewport: Some(ViewportId::ROOT),
+            texture_log: TextureLog::default(),
         };
 
         slf.initialize_window(ViewportId::ROOT, event_loop)?;
@@ -1472,6 +1503,8 @@ impl GlutinWindowContext {
             // create window/surface/make context current once and just use them forever.
 
             viewport.gl_surface = Some(gl_surface);
+            // A new surface (or one recreated after a suspend) shows nothing yet.
+            viewport.idle = IdleFrame::default();
 
             self.current_gl_context = Some(current_gl_context);
         }
@@ -1686,6 +1719,7 @@ fn initialize_or_update_viewport<'a>(
                 info: Default::default(),
                 actions_requested: Default::default(),
                 pending_delta: Default::default(),
+                idle: Default::default(),
                 viewport_ui_cb,
                 window: None,
                 egui_winit: None,
@@ -1828,8 +1862,6 @@ fn render_immediate_viewport(
 
     // ---------------------------------------------------
 
-    let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
-
     let mut glutin = glutin.borrow_mut();
 
     let GlutinWindowContext {
@@ -1837,6 +1869,7 @@ fn render_immediate_viewport(
         not_current_gl_context,
         current_viewport,
         viewports,
+        texture_log,
         ..
     } = &mut *glutin;
 
@@ -1844,6 +1877,7 @@ fn render_immediate_viewport(
         warn!("Viewport disappeared unexpectedly!");
         return;
     };
+    texture_log.note(&textures_delta);
     viewport.pending_delta.append(textures_delta);
 
     viewport.info.events.clear(); // they should have been processed
@@ -1858,42 +1892,67 @@ fn render_immediate_viewport(
 
     let screen_size_in_pixels: [u32; 2] = window.inner_size().into();
 
-    change_gl_context(
-        current_gl_context,
-        not_current_gl_context,
-        current_viewport,
-        viewport_id,
-        gl_surface,
-    );
-
-    let current_gl_context = current_gl_context.as_ref().unwrap();
-
-    if !gl_surface.is_current(current_gl_context) {
-        log::error!(
-            "egui::show_viewport_immediate: viewport {:?} ({:?}) was not created on main thread.",
-            viewport.ids.this,
-            viewport.builder.title
-        );
-    }
-
-    egui_glow::painter::clear(
-        painter.borrow().gl(),
-        screen_size_in_pixels,
-        [0.0, 0.0, 0.0, 0.0],
-    );
-
-    painter.borrow_mut().paint_and_update_textures(
-        screen_size_in_pixels,
+    // A frame showing what the window shows already is not painted (see `IdleFrame`).
+    if viewport.idle.unchanged(
         pixels_per_point,
-        &clipped_primitives,
-        &mut viewport.pending_delta,
-    );
+        screen_size_in_pixels,
+        &shapes,
+        &viewport.pending_delta,
+        texture_log,
+    ) {
+        profiling::scope!("unchanged frame");
+    } else {
+        let kept = shapes.clone();
+        let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
 
-    {
-        profiling::scope!("swap_buffers");
-        if let Err(err) = gl_surface.swap_buffers(current_gl_context) {
-            log::error!("swap_buffers failed: {err}");
+        change_gl_context(
+            current_gl_context,
+            not_current_gl_context,
+            current_viewport,
+            viewport_id,
+            gl_surface,
+        );
+
+        let current_gl_context = current_gl_context.as_ref().unwrap();
+
+        let mut presented = if gl_surface.is_current(current_gl_context) {
+            true
+        } else {
+            log::error!(
+                "egui::show_viewport_immediate: viewport {:?} ({:?}) was not created on main thread.",
+                viewport.ids.this,
+                viewport.builder.title
+            );
+            false
+        };
+
+        egui_glow::painter::clear(
+            painter.borrow().gl(),
+            screen_size_in_pixels,
+            [0.0, 0.0, 0.0, 0.0],
+        );
+
+        painter.borrow_mut().paint_and_update_textures(
+            screen_size_in_pixels,
+            pixels_per_point,
+            &clipped_primitives,
+            &mut viewport.pending_delta,
+        );
+
+        {
+            profiling::scope!("swap_buffers");
+            if let Err(err) = gl_surface.swap_buffers(current_gl_context) {
+                log::error!("swap_buffers failed: {err}");
+                presented = false;
+            }
         }
+        viewport.idle.painted(
+            pixels_per_point,
+            screen_size_in_pixels,
+            kept,
+            presented,
+            texture_log,
+        );
     }
 
     // As in the regular frame path, an `IMEAllowed` command must take effect before this

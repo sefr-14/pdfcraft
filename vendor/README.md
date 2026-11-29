@@ -17,11 +17,11 @@ Review upstream changes before replacing the snapshot and run the lifecycle and 
 | [LICENSE-MIT](edit-session/LICENSE-MIT) | `665a942f9317a358930b470ad522a22a58ff6c346db0395463ec84dd3e19d775` |
 | [LICENSE-APACHE](edit-session/LICENSE-APACHE) | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
 
-## eframe (TAB.WINDOW.1: `native_window`)
+## eframe (TAB.WINDOW.1: `native_window`, idle immediate frames)
 
 `vendor/eframe` is the `eframe` crate of storytold/egui at
 `725a39fca940f77149ffbb9c58eef405a16997bc` (the revision every other egui crate is pinned to)
-plus one reviewed patch, until that patch lands in storytold/egui. Both `[patch.crates-io]` and
+plus two reviewed patches, until they land in storytold/egui. Both `[patch.crates-io]` and
 `[patch."https://github.com/storytold/egui.git"]` point `eframe` here, so one eframe is built.
 
 - **The patch** (4 files, +104 / −2, a registry unit test included): `eframe::native_window(viewport)`
@@ -32,6 +32,15 @@ plus one reviewed patch, until that patch lands in storytold/egui. Both `[patch.
   existing API or behaviour changes. Review record: `REVIEW-native-window.md` on branch
   `review/native-window-by-viewport` (commit `86704d8`) of the local egui review clone; the
   same diff is meant for storytold/egui.
+- **The second patch** (`src/native/idle_frame.rs` new, both integrations and `mod.rs`; 6 unit
+  tests): an immediate viewport (a secondary window drawn from its parent's pass) no longer
+  tessellates, paints and presents a frame that would show what it already shows. Identical
+  shapes are not enough: it paints after any redraw request for the window (system expose,
+  input, animations, repaint requests), occlusion, resize or scale change; after a frame that
+  may not have been presented (wgpu surface status, glow swap failure); when its own texture
+  changes are waiting; when a texture it draws changed in any viewport's pass; with paint
+  callbacks; or when size, scale or shapes differ. Review record: `REVIEW-idle-window-frames.md`
+  on branch `review/idle-window-frames` (commit `83e54ac`, on top of the first patch).
 - **Files:** `src/`, `data/icon.png` (in `ATTRIBUTION.toml`), `README.md`, and the workspace's
   `LICENSE-MIT` and `LICENSE-APACHE`, copied unchanged. `Cargo.toml` is eframe's own with the
   workspace inheritance written out (versions, edition, licence and the workspace dependency
@@ -41,8 +50,10 @@ plus one reviewed patch, until that patch lands in storytold/egui. Both `[patch.
 | File | SHA-256 |
 | --- | --- |
 | `src/native/viewport_hooks.rs` | `9dcac812a4cce477224c8061d9bbf7744d8a5b3566ce3ab3d7e516d3848204aa` |
-| `src/native/wgpu_integration.rs` | `06163f64020dea9f8dbf112581a8a2c1561a1b94ebd11a2e160c6a3c68fe2314` |
-| `src/native/glow_integration.rs` | `5a61f402fa3944e790de4c4885c0a1d7c8181aad71a687278fbcdd627be2a19e` |
+| `src/native/wgpu_integration.rs` | `0a708856aa898af7cc5baffca35f43c06d29be6cbc2b639559171aa341f92620` |
+| `src/native/glow_integration.rs` | `6c4858c1c72a8168ba99bcb5a47ca2dc4223ca11a0840913eaa8ac61bacf6e2f` |
+| `src/native/idle_frame.rs` | `59095eb94c807d9abcbf6410b05f8763a7025daa38eb438e2e29fe34c36d8113` |
+| `src/native/mod.rs` | `a35d8d609979e71b7a814e8ccaeb006470f0dbec0ec1a6fc8f1a41cfb8706545` |
 | `src/lib.rs` | `7d0e7d49928dfd84059e2f37bf5cf10d92f8a7ec6760fcaf8509d9f4151ee826` |
 | `Cargo.toml` | `512c8a7a58139375ec9724aaec7da57779853509e47683dd0b1d37d6723b90a9` |
 

@@ -1,6 +1,8 @@
 mod app_icon;
 mod epi_integration;
 mod event_loop_context;
+#[cfg(any(feature = "glow", feature = "wgpu_no_default_features"))]
+mod idle_frame;
 pub mod run;
 
 pub mod viewport_hooks;
