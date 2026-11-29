@@ -49,6 +49,14 @@ plus one reviewed patch, until that patch lands in storytold/egui. Both `[patch.
 To drop the copy once storytold/egui has the patch: point `eframe` back at the new egui revision
 with the other egui crates and delete `vendor/eframe` and its `ATTRIBUTION.toml` entry.
 
+## egui (TAB.WINDOW.1)
+
+`vendor/egui` is the `egui` crate of storytold/egui at
+`725a39fca940f77149ffbb9c58eef405a16997bc`, vendored for a reviewed patch (next commit). Both
+`[patch.crates-io]` and `[patch."https://github.com/storytold/egui.git"]` point `egui` here, so
+one egui is built. `src/` and the licences equal that revision; `Cargo.toml` is egui's own with
+the workspace inheritance written out; `assets/`, `examples/` and `tests/` are left out.
+
 ## Window-stack provenance after the egui 0.37 migration
 
 The checked-in, resolved Cargo graph pins `winit` to storytold/winit
