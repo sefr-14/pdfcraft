@@ -453,7 +453,41 @@ struct ContextImpl {
 
     loaders: Arc<Loaders>,
 
+    /// The pass count given to [`Self::loaders`]: see [`LoaderRounds`].
+    loader_rounds: LoaderRounds,
+
     themes: theme::Themes,
+}
+
+/// The pass count the loaders are told about.
+///
+/// The loaders (images, textures) are shared by every viewport, and they evict an entry that
+/// wasn't used in the current or the previous pass. Each viewport counts its own passes, so
+/// giving them the counter of whichever viewport just ended mixed counts that differ: a
+/// viewport opened later counts lower, and the next pass of the root viewport then evicted
+/// what only that viewport was using (in practice: SVGs at more than one size, re-rasterised
+/// and re-uploaded every frame of every secondary window).
+///
+/// Instead, the loaders count *rounds*: a round ends when a viewport ends a second pass in it,
+/// so in one round every viewport that is drawn passes at most once. An entry is then kept
+/// while any viewport that draws it keeps drawing it, and one no viewport used in the current
+/// or the previous round is evicted, as with a single viewport (where a round is a pass).
+#[derive(Default)]
+struct LoaderRounds {
+    round: u64,
+    passed: ViewportIdSet,
+}
+
+impl LoaderRounds {
+    /// `viewport` has ended a pass: the round the loaders are in now.
+    fn end_pass(&mut self, viewport: ViewportId) -> u64 {
+        if !self.passed.insert(viewport) {
+            self.round += 1;
+            self.passed.clear();
+            self.passed.insert(viewport);
+        }
+        self.round
+    }
 }
 
 impl ContextImpl {
@@ -3215,7 +3249,8 @@ impl ContextImpl {
         let viewport = self.viewports.entry(ended_viewport_id).or_default();
         let pixels_per_point = viewport.input.pixels_per_point;
 
-        self.loaders.end_pass(viewport.repaint.cumulative_pass_nr);
+        let round = self.loader_rounds.end_pass(ended_viewport_id);
+        self.loaders.end_pass(round);
 
         viewport.repaint.cumulative_pass_nr += 1;
 
@@ -5528,5 +5563,202 @@ mod test {
             );
             output.drop_without_applying_deltas();
         }
+    }
+}
+
+#[cfg(test)]
+mod loader_round_tests {
+    //! The loaders' pass count with several viewports ([`LoaderRounds`]): SVGs at several sizes
+    //! stay loaded for every viewport that draws them, sizes no viewport draws any more are still
+    //! evicted, and the cache stays bounded whichever viewports repaint.
+
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::{
+        Context, RawInput, TextureOptions, ViewportId,
+        load::{ImageLoadResult, ImageLoader, ImagePoll, LoadError, SizeHint},
+    };
+
+    /// Rasterises `*.svg` to a blank image of the asked width, and counts how often it is asked.
+    #[derive(Default)]
+    struct CountingSvgs {
+        loads: AtomicUsize,
+    }
+
+    impl ImageLoader for CountingSvgs {
+        fn id(&self) -> &'static str {
+            "counting-svgs"
+        }
+
+        fn load(&self, _ctx: &Context, uri: &str, size_hint: SizeHint) -> ImageLoadResult {
+            if !std::path::Path::new(uri)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+            {
+                return Err(LoadError::NotSupported);
+            }
+            self.loads.fetch_add(1, Ordering::Relaxed);
+            let width = match size_hint {
+                SizeHint::Width(w) | SizeHint::Size { width: w, .. } => w as usize,
+                _ => 8,
+            };
+            Ok(ImagePoll::Ready {
+                image: Arc::new(epaint::ColorImage::filled(
+                    [width.max(1), 4],
+                    epaint::Color32::WHITE,
+                )),
+            })
+        }
+
+        fn forget(&self, _uri: &str) {}
+
+        fn forget_all(&self) {}
+
+        fn byte_size(&self) -> usize {
+            0
+        }
+    }
+
+    fn setup() -> (Context, Arc<CountingSvgs>) {
+        let ctx = Context::default();
+        let svgs = Arc::new(CountingSvgs::default());
+        ctx.add_image_loader(Arc::clone(&svgs) as _);
+        (ctx, svgs)
+    }
+
+    fn input(viewport: ViewportId) -> RawInput {
+        let mut input = RawInput {
+            viewport_id: viewport,
+            ..Default::default()
+        };
+        input
+            .viewports
+            .insert(viewport, crate::ViewportInfo::default());
+        input
+    }
+
+    /// One pass of `viewport`, drawing `uri` at each of `widths`; `inside` runs within it.
+    fn pass(ctx: &Context, viewport: ViewportId, uri: &str, widths: &[u32], inside: impl FnOnce()) {
+        let mut inside = Some(inside);
+        let mut out = ctx.run_ui(input(viewport), |ui| {
+            for &w in widths {
+                let loaded =
+                    ui.ctx()
+                        .try_load_texture(uri, TextureOptions::LINEAR, SizeHint::Width(w));
+                assert!(
+                    matches!(loaded, Ok(crate::load::TexturePoll::Ready { .. })),
+                    "{uri} at {w}"
+                );
+            }
+            if let Some(inside) = inside.take() {
+                inside();
+            }
+        });
+        // No painter here: the texture changes have nowhere to go.
+        out.textures_delta.clear();
+    }
+
+    fn textures(ctx: &Context) -> usize {
+        ctx.tex_manager().read().num_allocated()
+    }
+
+    fn second() -> ViewportId {
+        ViewportId::from_hash_of("second window")
+    }
+
+    /// The root draws an SVG at two sizes, a second viewport the same SVG at a third: each size
+    /// is rasterised once, whether the second viewport's passes come after the root's (deferred)
+    /// or inside them (immediate, as eframe runs them).
+    #[test]
+    fn an_svg_drawn_in_several_viewports_is_loaded_once_per_size() {
+        for nested in [false, true] {
+            let (ctx, svgs) = setup();
+            // The second viewport opens after the root has counted some passes of its own.
+            for _ in 0..5 {
+                pass(&ctx, ViewportId::ROOT, "icon.svg", &[16, 20], || {});
+            }
+            for _ in 0..50 {
+                if nested {
+                    let c = ctx.clone();
+                    pass(&ctx, ViewportId::ROOT, "icon.svg", &[16, 20], move || {
+                        pass(&c, second(), "icon.svg", &[18], || {});
+                    });
+                } else {
+                    pass(&ctx, ViewportId::ROOT, "icon.svg", &[16, 20], || {});
+                    pass(&ctx, second(), "icon.svg", &[18], || {});
+                }
+            }
+            assert_eq!(
+                svgs.loads.load(Ordering::Relaxed),
+                3,
+                "nested={nested}: each size once"
+            );
+        }
+    }
+
+    /// A size no viewport draws any more is evicted, as with one viewport: an SVG in a container
+    /// being resized doesn't pile up a texture per size, in either viewport.
+    #[test]
+    fn sizes_no_viewport_draws_are_still_evicted() {
+        let (ctx, svgs) = setup();
+        pass(&ctx, ViewportId::ROOT, "warm.svg", &[1], || {});
+        let base = textures(&ctx);
+        for w in 10..60 {
+            let c = ctx.clone();
+            pass(
+                &ctx,
+                ViewportId::ROOT,
+                "resized.svg",
+                &[w, 200],
+                move || pass(&c, second(), "resized.svg", &[w + 100], || {}),
+            );
+            assert!(
+                textures(&ctx) <= base + 1 + 3 * 2,
+                "at {w}: {} textures",
+                textures(&ctx) - base
+            );
+        }
+        assert_eq!(
+            svgs.loads.load(Ordering::Relaxed),
+            1 + 1 + 50 * 2,
+            "each new size once, 200 once"
+        );
+    }
+
+    /// One viewport repainting alone (the others idle) keeps the cache bounded too.
+    #[test]
+    fn a_viewport_repainting_alone_keeps_the_cache_bounded() {
+        let (ctx, _svgs) = setup();
+        pass(&ctx, ViewportId::ROOT, "root.svg", &[16, 20], || {});
+        let base = textures(&ctx);
+        for w in 10..110 {
+            pass(&ctx, second(), "alone.svg", &[w, 300], || {});
+            assert!(
+                textures(&ctx) <= base + 4,
+                "at {w}: {} textures",
+                textures(&ctx) - base
+            );
+        }
+    }
+
+    /// Sizes no viewport has drawn for two rounds are evicted, whichever viewport keeps passing.
+    #[test]
+    fn sizes_nobody_draws_go_after_two_rounds() {
+        let (ctx, _svgs) = setup();
+        pass(&ctx, ViewportId::ROOT, "warm.svg", &[1], || {});
+        let base = textures(&ctx);
+        let c = ctx.clone();
+        pass(&ctx, ViewportId::ROOT, "gone.svg", &[16, 20], move || {
+            pass(&c, second(), "gone.svg", &[18], || {});
+        });
+        assert_eq!(textures(&ctx), base + 3);
+        for _ in 0..3 {
+            let c = ctx.clone();
+            pass(&ctx, ViewportId::ROOT, "other.svg", &[1], move || {
+                pass(&c, second(), "other.svg", &[1], || {});
+            });
+        }
+        assert_eq!(textures(&ctx), base + 1, "only other.svg is left");
     }
 }

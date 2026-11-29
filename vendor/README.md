@@ -49,13 +49,36 @@ plus one reviewed patch, until that patch lands in storytold/egui. Both `[patch.
 To drop the copy once storytold/egui has the patch: point `eframe` back at the new egui revision
 with the other egui crates and delete `vendor/eframe` and its `ATTRIBUTION.toml` entry.
 
-## egui (TAB.WINDOW.1)
+## egui (TAB.WINDOW.1: loader rounds)
 
 `vendor/egui` is the `egui` crate of storytold/egui at
-`725a39fca940f77149ffbb9c58eef405a16997bc`, vendored for a reviewed patch (next commit). Both
-`[patch.crates-io]` and `[patch."https://github.com/storytold/egui.git"]` point `egui` here, so
-one egui is built. `src/` and the licences equal that revision; `Cargo.toml` is egui's own with
-the workspace inheritance written out; `assets/`, `examples/` and `tests/` are left out.
+`725a39fca940f77149ffbb9c58eef405a16997bc` plus one reviewed patch, until that patch lands in
+storytold/egui. Both `[patch.crates-io]` and `[patch."https://github.com/storytold/egui.git"]`
+point `egui` here, so one egui is built (the other egui crates of that revision use it too).
+
+- **The patch** (`src/context.rs`, one call site, `LoaderRounds` and 4 unit tests): the shared
+  image and texture loaders evict an entry of a URI held at several sizes when it wasn't used in
+  the current or previous pass, and `Context` gave them the pass counter of whichever viewport
+  had just ended. Each viewport counts its own passes, so the first window's passes evicted what
+  only a later window drew: every secondary window re-rasterised and re-uploaded its multi-size
+  icons on every frame. The loaders now count *rounds* (a round ends when a viewport ends a
+  second pass in it; with one viewport a round is a pass). Entries stay while any window draws
+  them, sizes no window draws are still evicted, and the cache stays bounded when one window
+  repaints alone. Review record: `REVIEW-loader-rounds.md` on branch
+  `review/loader-eviction-rounds` (commit `2073e3f`) of the local egui review clone.
+- **Files:** `src/` (equal to the revision above except `src/context.rs`), the workspace's
+  `LICENSE-MIT` and `LICENSE-APACHE` unchanged, a short `README.md`, and `Cargo.toml`: egui's
+  own with the workspace inheritance written out (versions, edition, licence, dependency specs;
+  `[lints] workspace = true` dropped). egui's `assets/`, `examples/` and `tests/` are left out
+  (not built into the library).
+
+| File | SHA-256 |
+| --- | --- |
+| `src/context.rs` | `80bf0afc6b8f3c21f551726e0a50f69f3e4dd722e08beb2b23f61aa637a55f4b` |
+| `Cargo.toml` | `7f9d627a14c7d52f47ce67ae2e84f73d76a57bfba708de12b0464b33e0927ab9` |
+
+To drop the copy once storytold/egui has the patch: point `egui` back at the new egui revision
+with the other egui crates and delete `vendor/egui`.
 
 ## Window-stack provenance after the egui 0.37 migration
 
