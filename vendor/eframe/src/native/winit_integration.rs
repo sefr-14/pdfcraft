@@ -183,6 +183,35 @@ pub enum EventResult {
     Exit,
 }
 
+/// Whether a platform accessibility client (a screen reader or other assistive technology)
+/// is reading the app's accessibility tree, as AccessKit's platform adapter reports it.
+static ASSISTIVE_TECHNOLOGY: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Whether an assistive technology is using this app's accessibility tree now.
+///
+/// Set when a window's AccessKit adapter is first asked for its tree
+/// (`accesskit_winit::WindowEvent::InitialTreeRequested`) and cleared when the platform turns
+/// accessibility off (`accesskit_winit::WindowEvent::AccessibilityDeactivated`). Unlike egui's
+/// own AccessKit switch ([`egui::Context::enable_accesskit`]), which an app may turn on itself
+/// (for testing, say), it follows only the platform. What that means per platform:
+/// - Linux (AT-SPI): on while the session's accessibility bus is enabled, off when it is turned
+///   off.
+/// - Windows (UI Automation): on once any UI Automation or MSAA client asks a window with an
+///   adapter for its tree; Windows never says when clients go away, so it stays on.
+/// - macOS: on when an accessibility client asks for the tree (when it goes off there has not
+///   been checked).
+///
+/// Always `false` without the `accesskit` feature.
+pub fn assistive_technology_active() -> bool {
+    ASSISTIVE_TECHNOLOGY.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg_attr(not(any(feature = "accesskit", test)), expect(dead_code))]
+fn note_assistive_technology(active: bool) {
+    ASSISTIVE_TECHNOLOGY.store(active, core::sync::atomic::Ordering::Relaxed);
+}
+
 #[cfg(feature = "accesskit")]
 pub(crate) fn on_accesskit_window_event(
     egui_winit: &mut egui_winit::State,
@@ -192,6 +221,7 @@ pub(crate) fn on_accesskit_window_event(
     match event {
         accesskit_winit::WindowEvent::InitialTreeRequested => {
             egui_winit.egui_ctx().enable_accesskit();
+            note_assistive_technology(true);
             // Because we can't provide the initial tree synchronously
             // (because that would require the activation handler to access
             // the same mutable state as the winit event handler), some
@@ -209,9 +239,26 @@ pub(crate) fn on_accesskit_window_event(
         }
         accesskit_winit::WindowEvent::AccessibilityDeactivated => {
             egui_winit.egui_ctx().disable_accesskit();
+            note_assistive_technology(false);
             // Disabling AccessKit support should have no visible effect,
             // so there's no need to repaint.
             EventResult::Wait
         }
+    }
+}
+
+#[cfg(test)]
+mod assistive_technology_tests {
+    use super::{assistive_technology_active, note_assistive_technology};
+
+    /// The flag follows the platform's activation and deactivation, and nothing else.
+    #[test]
+    fn follows_activation_and_deactivation() {
+        note_assistive_technology(false);
+        assert!(!assistive_technology_active());
+        note_assistive_technology(true);
+        assert!(assistive_technology_active());
+        note_assistive_technology(false);
+        assert!(!assistive_technology_active());
     }
 }

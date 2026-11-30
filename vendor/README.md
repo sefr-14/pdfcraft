@@ -17,11 +17,11 @@ Review upstream changes before replacing the snapshot and run the lifecycle and 
 | [LICENSE-MIT](edit-session/LICENSE-MIT) | `665a942f9317a358930b470ad522a22a58ff6c346db0395463ec84dd3e19d775` |
 | [LICENSE-APACHE](edit-session/LICENSE-APACHE) | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
 
-## eframe (TAB.WINDOW.1: `native_window`, idle immediate frames)
+## eframe (TAB.WINDOW.1: `native_window`, idle immediate frames, assistive technology)
 
 `vendor/eframe` is the `eframe` crate of storytold/egui at
 `725a39fca940f77149ffbb9c58eef405a16997bc` (the revision every other egui crate is pinned to)
-plus two reviewed patches, until they land in storytold/egui. Both `[patch.crates-io]` and
+plus three reviewed patches, until they land in storytold/egui. Both `[patch.crates-io]` and
 `[patch."https://github.com/storytold/egui.git"]` point `eframe` here, so one eframe is built.
 
 - **The patch** (4 files, +104 / −2, a registry unit test included): `eframe::native_window(viewport)`
@@ -41,6 +41,13 @@ plus two reviewed patches, until they land in storytold/egui. Both `[patch.crate
   changes are waiting; when a texture it draws changed in any viewport's pass; with paint
   callbacks; or when size, scale or shapes differ. Review record: `REVIEW-idle-window-frames.md`
   on branch `review/idle-window-frames` (commit `83e54ac`, on top of the first patch).
+- **The third patch** (`src/native/winit_integration.rs`, `src/lib.rs`; 1 unit test):
+  `eframe::assistive_technology_active()` reports whether a platform accessibility client is
+  using the app, from AccessKit's own adapter events (`InitialTreeRequested` sets it,
+  `AccessibilityDeactivated` clears it). egui's AccessKit switch can't tell, as the app's
+  control channel turns it on too. Linux (AT-SPI) reports both events; Windows only
+  activation, so it stays on there. It drives the one-window fallback for assistive technology
+  (TAB.WINDOW.1 PRD §5). Commit `48793f3` on branch `review/assistive-technology`.
 - **Files:** `src/`, `data/icon.png` (in `ATTRIBUTION.toml`), `README.md`, and the workspace's
   `LICENSE-MIT` and `LICENSE-APACHE`, copied unchanged. `Cargo.toml` is eframe's own with the
   workspace inheritance written out (versions, edition, licence and the workspace dependency
@@ -54,7 +61,8 @@ plus two reviewed patches, until they land in storytold/egui. Both `[patch.crate
 | `src/native/glow_integration.rs` | `6c4858c1c72a8168ba99bcb5a47ca2dc4223ca11a0840913eaa8ac61bacf6e2f` |
 | `src/native/idle_frame.rs` | `59095eb94c807d9abcbf6410b05f8763a7025daa38eb438e2e29fe34c36d8113` |
 | `src/native/mod.rs` | `a35d8d609979e71b7a814e8ccaeb006470f0dbec0ec1a6fc8f1a41cfb8706545` |
-| `src/lib.rs` | `7d0e7d49928dfd84059e2f37bf5cf10d92f8a7ec6760fcaf8509d9f4151ee826` |
+| `src/lib.rs` | `acdd698713d0d5fa8af7af2acad749567723240c49183d6e7da4f8fed77b1b66` |
+| `src/native/winit_integration.rs` | `9a866740bf92112dc38f17ffecd99913381132507c2d2ea1304afed88a757993` |
 | `Cargo.toml` | `512c8a7a58139375ec9724aaec7da57779853509e47683dd0b1d37d6723b90a9` |
 
 To drop the copy once storytold/egui has the patch: point `eframe` back at the new egui revision
