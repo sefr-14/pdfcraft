@@ -15,6 +15,10 @@ no compositor), driven through the opt-in control channel (`--control`) and real
   input, pages arriving, uncovering, hover, a tab moved in and a question in another window.
 - `latency.sh <renderer> <out>`: input latency of the active window, one window against three
   (`latency.py`: XTest input, X Damage for the response, no screenshots; needs python-xlib).
+- `a11y.sh <renderer> <out>`: the one-window fallback for assistive technology (PRD §5) with
+  the real Linux signal: a private D-Bus session with the AT-SPI bus launcher, accessibility
+  switched on and off through `org.a11y.Status IsEnabled` (needs `dbus-run-session` and
+  at-spi2-core).
 - `mkpdf.py`, `mkpdf30.py`: the synthetic test documents.
 
 Evidence from these is Linux/X11 with software rendering, not Windows or real GPUs.
