@@ -3,12 +3,18 @@
 Checks of several native windows with the real app, on a virtual X display (Xvfb + openbox,
 no compositor), driven through the opt-in control channel (`--control`) and real X input
 (`xdotool`). Each script starts its own display and app, prints `PASS`/`FAIL` lines and needs
-`Xvfb`, `openbox`, `xdotool`, `wmctrl`, ImageMagick and Python 3. The app and CLI come from
+`Xvfb`, `openbox`, `xdotool`, `wmctrl`, ImageMagick and Python 3; `latency.sh` also python-xlib (MIT), via `PYTHON`. The app and CLI come from
 `target/debug` unless `PDFCRAFT_BIN` names another folder (build with
 `cargo build -p pdfcraft -p pdfcraft-cli`). Renderer: `wgpu` or `gl`.
 
 - `w2c.sh <renderer> <out>`: H1 (closing the first window keeps the other, which takes its
   place) and Quit with an unsaved document in another window.
-- `mkpdf.py`: the synthetic test documents.
+- `frame_cost.sh <renderer> <out>`: the first window's frame time while it scrolls, one window
+  against three (`ui.state` `frame_cpu_ms`).
+- `stale.sh <renderer> <out>`: idle windows show what a forced repaint shows, after idling,
+  input, pages arriving, uncovering, hover, a tab moved in and a question in another window.
+- `latency.sh <renderer> <out>`: input latency of the active window, one window against three
+  (`latency.py`: XTest input, X Damage for the response, no screenshots; needs python-xlib).
+- `mkpdf.py`, `mkpdf30.py`: the synthetic test documents.
 
 Evidence from these is Linux/X11 with software rendering, not Windows or real GPUs.
