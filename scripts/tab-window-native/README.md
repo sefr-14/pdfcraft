@@ -19,6 +19,9 @@ no compositor), driven through the opt-in control channel (`--control`) and real
   the real Linux signal: a private D-Bus session with the AT-SPI bus launcher, accessibility
   switched on and off through `org.a11y.Status IsEnabled` (needs `dbus-run-session` and
   at-spi2-core).
+- `a11y_tree.sh <renderer> <out>`: each native window exposes its own accessibility tree, read
+  back over AT-SPI (`atspi_windows.py`, pyatspi under Python 3.12), through activation, the
+  fallback's gathering and deactivation.
 - `mkpdf.py`, `mkpdf30.py`: the synthetic test documents.
 
 Evidence from these is Linux/X11 with software rendering, not Windows or real GPUs.
