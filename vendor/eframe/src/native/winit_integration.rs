@@ -212,14 +212,46 @@ fn note_assistive_technology(active: bool) {
     ASSISTIVE_TECHNOLOGY.store(active, core::sync::atomic::Ordering::Relaxed);
 }
 
+/// The windows whose AccessKit adapter is active.
+///
+/// AccessKit is switched on and off for the whole [`egui::Context`], but each native window
+/// has its own adapter, so AccessKit is switched off only when the last active adapter
+/// deactivates.
+#[cfg(feature = "accesskit")]
+#[derive(Default)]
+pub(crate) struct ActiveAccessKitWindows(ahash::HashSet<WindowId>);
+
+#[cfg(feature = "accesskit")]
+impl ActiveAccessKitWindows {
+    /// The adapter of `window_id` became active.
+    pub(crate) fn activated(&mut self, window_id: WindowId) {
+        self.0.insert(window_id);
+    }
+
+    /// The adapter of `window_id` deactivated. Returns `true` when no adapter is active any
+    /// more, so AccessKit should be switched off.
+    pub(crate) fn deactivated(&mut self, window_id: WindowId) -> bool {
+        self.0.remove(&window_id);
+        self.0.is_empty()
+    }
+
+    /// Forgets the windows for which `is_open` is false. A closed window's adapter is dropped
+    /// without reporting a deactivation, so it must not keep AccessKit on.
+    pub(crate) fn retain_open(&mut self, is_open: impl Fn(&WindowId) -> bool) {
+        self.0.retain(|id| is_open(id));
+    }
+}
+
 #[cfg(feature = "accesskit")]
 pub(crate) fn on_accesskit_window_event(
     egui_winit: &mut egui_winit::State,
     window_id: WindowId,
     event: &accesskit_winit::WindowEvent,
+    active_windows: &mut ActiveAccessKitWindows,
 ) -> EventResult {
     match event {
         accesskit_winit::WindowEvent::InitialTreeRequested => {
+            active_windows.activated(window_id);
             egui_winit.egui_ctx().enable_accesskit();
             note_assistive_technology(true);
             // Because we can't provide the initial tree synchronously
@@ -238,8 +270,10 @@ pub(crate) fn on_accesskit_window_event(
             EventResult::RepaintNext(window_id)
         }
         accesskit_winit::WindowEvent::AccessibilityDeactivated => {
-            egui_winit.egui_ctx().disable_accesskit();
-            note_assistive_technology(false);
+            if active_windows.deactivated(window_id) {
+                egui_winit.egui_ctx().disable_accesskit();
+                note_assistive_technology(false);
+            }
             // Disabling AccessKit support should have no visible effect,
             // so there's no need to repaint.
             EventResult::Wait
@@ -260,5 +294,79 @@ mod assistive_technology_tests {
         assert!(assistive_technology_active());
         note_assistive_technology(false);
         assert!(!assistive_technology_active());
+    }
+}
+
+#[cfg(all(test, feature = "accesskit"))]
+mod tests {
+    use super::ActiveAccessKitWindows;
+    use winit::window::WindowId;
+
+    fn window(id: u64) -> WindowId {
+        WindowId::from(id)
+    }
+
+    #[test]
+    fn a_single_window_deactivating_switches_accesskit_off() {
+        // The root-only case keeps eframe's previous behaviour.
+        let mut active = ActiveAccessKitWindows::default();
+        active.activated(window(1));
+        assert!(active.deactivated(window(1)));
+    }
+
+    #[test]
+    fn accesskit_stays_on_until_the_last_window_deactivates() {
+        let mut active = ActiveAccessKitWindows::default();
+        active.activated(window(1));
+        active.activated(window(2));
+        active.activated(window(3));
+        assert!(!active.deactivated(window(2)));
+        assert!(!active.deactivated(window(1)));
+        assert!(active.deactivated(window(3)));
+    }
+
+    #[test]
+    fn a_repeated_activation_counts_once() {
+        let mut active = ActiveAccessKitWindows::default();
+        active.activated(window(1));
+        active.activated(window(1));
+        assert!(active.deactivated(window(1)));
+    }
+
+    #[test]
+    fn a_window_that_never_activated_keeps_the_others_on() {
+        let mut active = ActiveAccessKitWindows::default();
+        active.activated(window(1));
+        assert!(!active.deactivated(window(2)));
+        assert!(active.deactivated(window(1)));
+    }
+
+    #[test]
+    fn a_deactivation_with_nothing_active_switches_accesskit_off() {
+        let mut active = ActiveAccessKitWindows::default();
+        assert!(active.deactivated(window(1)));
+    }
+
+    #[test]
+    fn a_closed_window_does_not_keep_accesskit_on() {
+        let mut active = ActiveAccessKitWindows::default();
+        active.activated(window(1));
+        active.activated(window(2));
+        // Window 2 closes: its adapter is dropped without a deactivation.
+        active.retain_open(|id| *id == window(1));
+        assert!(active.deactivated(window(1)));
+    }
+
+    #[test]
+    fn a_window_reactivated_after_deactivation_is_counted_again() {
+        let mut active = ActiveAccessKitWindows::default();
+        active.activated(window(1));
+        active.activated(window(2));
+        assert!(!active.deactivated(window(1)));
+        assert!(active.deactivated(window(2)));
+        active.activated(window(1));
+        active.activated(window(2));
+        assert!(!active.deactivated(window(2)));
+        assert!(active.deactivated(window(1)));
     }
 }

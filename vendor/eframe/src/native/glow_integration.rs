@@ -133,6 +133,12 @@ struct GlutinWindowContext {
 
     /// When each texture last changed, for leaving out unchanged immediate frames.
     texture_log: TextureLog,
+    /// Gives each secondary window its own AccessKit adapter. Set once the app runs.
+    accesskit_proxy: Option<EventLoopProxy<UserEvent>>,
+
+    /// Windows whose AccessKit adapter is active.
+    #[cfg(feature = "accesskit")]
+    accesskit_active: super::winit_integration::ActiveAccessKitWindows,
 }
 
 struct Viewport {
@@ -394,6 +400,7 @@ impl<'app> GlowWinitApp<'app> {
         #[cfg(feature = "accesskit")]
         {
             let event_loop_proxy = self.repaint_proxy.lock().clone();
+            glutin.accesskit_proxy = Some(event_loop_proxy.clone());
             let viewport = glutin.viewports.get_mut(&ViewportId::ROOT).unwrap(); // we always have a root
             if let Viewport {
                 window: Some(window),
@@ -620,14 +627,22 @@ impl WinitApp for GlowWinitApp<'_> {
 
         if let Some(running) = &self.running {
             let mut glutin = running.glutin.borrow_mut();
-            if let Some(viewport_id) = glutin.viewport_from_window.get(&event.window_id).copied()
-                && let Some(viewport) = glutin.viewports.get_mut(&viewport_id)
+            let GlutinWindowContext {
+                viewports,
+                viewport_from_window,
+                accesskit_active,
+                ..
+            } = &mut *glutin;
+            accesskit_active.retain_open(|id| viewport_from_window.contains_key(id));
+            if let Some(viewport_id) = viewport_from_window.get(&event.window_id).copied()
+                && let Some(viewport) = viewports.get_mut(&viewport_id)
                 && let Some(egui_winit) = &mut viewport.egui_winit
             {
                 return Ok(winit_integration::on_accesskit_window_event(
                     egui_winit,
                     event.window_id,
                     &event.window_event,
+                    accesskit_active,
                 ));
             }
         }
@@ -1386,6 +1401,9 @@ impl GlutinWindowContext {
             window_from_viewport,
             focused_viewport: Some(ViewportId::ROOT),
             texture_log: TextureLog::default(),
+            accesskit_proxy: None,
+            #[cfg(feature = "accesskit")]
+            accesskit_active: Default::default(),
         };
 
         slf.initialize_window(ViewportId::ROOT, event_loop)?;
@@ -1422,16 +1440,22 @@ impl GlutinWindowContext {
             .get_mut(&viewport_id)
             .expect("viewport doesn't exist");
 
+        // An AccessKit adapter must be attached before a window is first shown,
+        // so a secondary window starts hidden and is shown once it has one.
+        let attach_accesskit = viewport.window.is_none()
+            && viewport_id != ViewportId::ROOT
+            && self.accesskit_proxy.is_some();
         let window = if let Some(window) = &mut viewport.window {
             window
         } else {
             log::debug!("Creating a window for viewport {viewport_id:?}");
-            let (window, viewport_info) = create_window_for_viewport(
-                &self.egui_ctx,
-                &self.gl_config,
-                &viewport.builder,
-                event_loop,
-            )?;
+            let builder = if attach_accesskit {
+                viewport.builder.clone().with_visible(false)
+            } else {
+                viewport.builder.clone()
+            };
+            let (window, viewport_info) =
+                create_window_for_viewport(&self.egui_ctx, &self.gl_config, &builder, event_loop)?;
             viewport.info = viewport_info;
             viewport.window.insert(window)
         };
@@ -1449,6 +1473,17 @@ impl GlutinWindowContext {
             egui_winit.set_clipboard_shortcuts(self.clipboard_shortcuts);
             egui_winit
         });
+        if attach_accesskit {
+            #[cfg(feature = "accesskit")]
+            if let (Some(proxy), Some(egui_winit)) =
+                (&self.accesskit_proxy, viewport.egui_winit.as_mut())
+            {
+                egui_winit.init_accesskit(event_loop, window, proxy.clone());
+            }
+            if viewport.builder.visible.unwrap_or(true) {
+                window.set_visible(true);
+            }
+        }
 
         if viewport.gl_surface.is_none() {
             log::debug!("Creating a gl_surface for viewport {viewport_id:?}");

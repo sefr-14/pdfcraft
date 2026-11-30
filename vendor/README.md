@@ -17,11 +17,11 @@ Review upstream changes before replacing the snapshot and run the lifecycle and 
 | [LICENSE-MIT](edit-session/LICENSE-MIT) | `665a942f9317a358930b470ad522a22a58ff6c346db0395463ec84dd3e19d775` |
 | [LICENSE-APACHE](edit-session/LICENSE-APACHE) | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
 
-## eframe (TAB.WINDOW.1: `native_window`, idle immediate frames, assistive technology)
+## eframe (TAB.WINDOW.1: `native_window`, idle immediate frames, assistive technology, secondary-window adapters)
 
 `vendor/eframe` is the `eframe` crate of storytold/egui at
 `725a39fca940f77149ffbb9c58eef405a16997bc` (the revision every other egui crate is pinned to)
-plus three reviewed patches, until they land in storytold/egui. Both `[patch.crates-io]` and
+plus four reviewed patches, until they land in storytold/egui. Both `[patch.crates-io]` and
 `[patch."https://github.com/storytold/egui.git"]` point `eframe` here, so one eframe is built.
 
 - **The patch** (4 files, +104 / −2, a registry unit test included): `eframe::native_window(viewport)`
@@ -48,6 +48,15 @@ plus three reviewed patches, until they land in storytold/egui. Both `[patch.cra
   control channel turns it on too. Linux (AT-SPI) reports both events; Windows only
   activation, so it stays on there. It drives the one-window fallback for assistive technology
   (TAB.WINDOW.1 PRD §5). Commit `48793f3` on branch `review/assistive-technology`.
+- **The fourth patch** (the three integration files; 7 unit tests): every secondary native
+  window gets its own AccessKit adapter (created hidden, as `accesskit_winit` requires, then
+  shown), so each window exposes its own accessibility tree and any window's activation reaches
+  `assistive_technology_active()`; AccessKit and that flag go off only when the last active
+  window deactivates (`ActiveAccessKitWindows`; a closed window is forgotten). It is the W0
+  probe's patch (`ddc3978`, `eead8fc` on `a11y-secondary-viewports`, reviewed in that clone's
+  `REVIEW.md`), carried onto the three patches above as `bd29009` and `003adc3` on branch
+  `review/secondary-adapters`. It needs the AccessKit update in `Cargo.lock` (accesskit_unix
+  0.24.1, accesskit_atspi_common 0.21.1: a second adapter panicked with 0.21.0).
 - **Files:** `src/`, `data/icon.png` (in `ATTRIBUTION.toml`), `README.md`, and the workspace's
   `LICENSE-MIT` and `LICENSE-APACHE`, copied unchanged. `Cargo.toml` is eframe's own with the
   workspace inheritance written out (versions, edition, licence and the workspace dependency
@@ -57,12 +66,12 @@ plus three reviewed patches, until they land in storytold/egui. Both `[patch.cra
 | File | SHA-256 |
 | --- | --- |
 | `src/native/viewport_hooks.rs` | `9dcac812a4cce477224c8061d9bbf7744d8a5b3566ce3ab3d7e516d3848204aa` |
-| `src/native/wgpu_integration.rs` | `0a708856aa898af7cc5baffca35f43c06d29be6cbc2b639559171aa341f92620` |
-| `src/native/glow_integration.rs` | `6c4858c1c72a8168ba99bcb5a47ca2dc4223ca11a0840913eaa8ac61bacf6e2f` |
+| `src/native/wgpu_integration.rs` | `6d04731ce720166ced9b16d6018496e80bb41e2f86488e05e4d46538056b146c` |
+| `src/native/glow_integration.rs` | `30a8021b7299283d34efba54e38fba7523b88b135ed341d557018d824819cbea` |
 | `src/native/idle_frame.rs` | `59095eb94c807d9abcbf6410b05f8763a7025daa38eb438e2e29fe34c36d8113` |
 | `src/native/mod.rs` | `a35d8d609979e71b7a814e8ccaeb006470f0dbec0ec1a6fc8f1a41cfb8706545` |
 | `src/lib.rs` | `acdd698713d0d5fa8af7af2acad749567723240c49183d6e7da4f8fed77b1b66` |
-| `src/native/winit_integration.rs` | `9a866740bf92112dc38f17ffecd99913381132507c2d2ea1304afed88a757993` |
+| `src/native/winit_integration.rs` | `c7b2829b1f5ad11ae4a019f342cbdb3ed7dfe68aff87c6a9f5de0049c03294ab` |
 | `Cargo.toml` | `512c8a7a58139375ec9724aaec7da57779853509e47683dd0b1d37d6723b90a9` |
 
 To drop the copy once storytold/egui has the patch: point `eframe` back at the new egui revision

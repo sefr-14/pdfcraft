@@ -101,6 +101,12 @@ pub struct SharedState {
 
     /// Set by the painter when a frame was not presented (a surface error).
     frame_lost: Arc<core::sync::atomic::AtomicBool>,
+    /// Gives each secondary window its own AccessKit adapter. `None` without the `accesskit` feature.
+    accesskit_proxy: Option<EventLoopProxy<UserEvent>>,
+
+    /// Windows whose AccessKit adapter is active.
+    #[cfg(feature = "accesskit")]
+    accesskit_active: super::winit_integration::ActiveAccessKitWindows,
 }
 
 pub type Viewports = egui::OrderedViewportIdMap<Viewport>;
@@ -176,6 +182,7 @@ impl<'app> WgpuWinitApp<'app> {
             painter,
             viewport_from_window,
             clipboard_shortcuts,
+            accesskit_proxy,
             ..
         } = &mut *shared;
 
@@ -186,6 +193,7 @@ impl<'app> WgpuWinitApp<'app> {
                 viewport_from_window,
                 painter,
                 *clipboard_shortcuts,
+                accesskit_proxy.as_ref(),
             );
         }
     }
@@ -215,6 +223,7 @@ impl<'app> WgpuWinitApp<'app> {
             viewport_from_window,
             painter,
             *clipboard_shortcuts,
+            None,
         );
     }
 
@@ -400,6 +409,9 @@ impl<'app> WgpuWinitApp<'app> {
             clipboard_shortcuts: self.native_options.clipboard_shortcuts,
             texture_log: TextureLog::default(),
             frame_lost,
+            accesskit_proxy: cfg!(feature = "accesskit").then(|| self.repaint_proxy.lock().clone()),
+            #[cfg(feature = "accesskit")]
+            accesskit_active: Default::default(),
         }));
 
         {
@@ -584,8 +596,10 @@ impl WinitApp for WgpuWinitApp<'_> {
             let SharedState {
                 viewport_from_window,
                 viewports,
+                accesskit_active,
                 ..
             } = &mut *shared_lock;
+            accesskit_active.retain_open(|id| viewport_from_window.contains_key(id));
             if let Some(viewport) = viewport_from_window
                 .get(&event.window_id)
                 .and_then(|id| viewports.get_mut(id))
@@ -595,6 +609,7 @@ impl WinitApp for WgpuWinitApp<'_> {
                     egui_winit,
                     event.window_id,
                     &event.window_event,
+                    accesskit_active,
                 ));
             }
         }
@@ -1181,6 +1196,7 @@ impl Viewport {
         windows_id: &mut HashMap<WindowId, ViewportId>,
         painter: &mut egui_wgpu::winit::Painter,
         clipboard_shortcuts: bool,
+        accesskit_proxy: Option<&EventLoopProxy<UserEvent>>,
     ) {
         if self.window.is_some() {
             return; // we already have one
@@ -1190,7 +1206,16 @@ impl Viewport {
 
         let viewport_id = self.ids.this;
 
-        match egui_winit::create_window(egui_ctx, event_loop, &self.builder) {
+        // An AccessKit adapter must be attached before a window is first shown,
+        // so a secondary window starts hidden and is shown once it has one.
+        let attach_accesskit = accesskit_proxy.is_some() && viewport_id != ViewportId::ROOT;
+        let builder = if attach_accesskit {
+            self.builder.clone().with_visible(false)
+        } else {
+            self.builder.clone()
+        };
+
+        match egui_winit::create_window(egui_ctx, event_loop, &builder) {
             Ok(window) => {
                 windows_id.insert(window.id(), viewport_id);
                 super::viewport_hooks::with(|hooks| hooks.window_created(viewport_id, &window));
@@ -1213,6 +1238,13 @@ impl Viewport {
                     painter.max_texture_side(),
                 );
                 egui_winit.set_clipboard_shortcuts(clipboard_shortcuts);
+                #[cfg(feature = "accesskit")]
+                if let Some(proxy) = accesskit_proxy.filter(|_| attach_accesskit) {
+                    egui_winit.init_accesskit(event_loop, &window, proxy.clone());
+                }
+                if attach_accesskit && self.builder.visible.unwrap_or(true) {
+                    window.set_visible(true);
+                }
                 self.egui_winit = Some(egui_winit);
 
                 egui_winit::update_viewport_info(&mut self.info, egui_ctx, &window, true);
@@ -1288,6 +1320,7 @@ fn render_immediate_viewport(
             painter,
             viewport_from_window,
             clipboard_shortcuts,
+            accesskit_proxy,
             ..
         } = &mut *shared.borrow_mut();
 
@@ -1307,6 +1340,7 @@ fn render_immediate_viewport(
                     viewport_from_window,
                     painter,
                     *clipboard_shortcuts,
+                    accesskit_proxy.as_ref(),
                 );
             });
         }
