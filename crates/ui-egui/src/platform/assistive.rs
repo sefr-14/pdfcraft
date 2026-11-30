@@ -2,15 +2,15 @@
 //! interface…) is using the app: TAB.WINDOW.1 PRD §5 keeps every document in one window then,
 //! as only the first window is accessible yet.
 //!
-//! The signal is the platform's own: AccessKit's adapter for the first window is activated when
-//! an accessibility client asks for its tree, and deactivated when the platform turns
-//! accessibility off (`eframe::assistive_technology_active`). It is not a guess from running
+//! The signal is the platform's own: each window's AccessKit adapter is activated when an
+//! accessibility client asks for that window's tree, and deactivated when the platform turns
+//! accessibility off; it is on while any window's adapter is (`eframe::assistive_technology_active`). It is not a guess from running
 //! processes, and the app's own use of AccessKit (the control channel) doesn't count.
 //! - Linux (AT-SPI): on while the session's accessibility bus is enabled, off when it is
 //!   turned off.
-//! - Windows (UI Automation): on once any accessibility client asks the first window; Windows
-//!   never says when clients go away, so it stays on until the app restarts. A client that only
-//!   ever reads another window is not seen (that window has no adapter yet). Windows' own
+//! - Windows (UI Automation): on once any accessibility client asks any window (each has its own
+//!   adapter); Windows never says when clients go away, so it stays on until the app restarts
+//!   (not yet run on Windows). Windows' own
 //!   screen-reader flag (`SPI_GETSCREENREADER`) is not used: it can only be read with `unsafe`
 //!   code here, Narrator doesn't set it (Microsoft's documentation says so), voice control and
 //!   magnifiers don't either, and where it is kept is not documented.
