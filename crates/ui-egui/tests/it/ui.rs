@@ -1843,6 +1843,7 @@ fn escape_cancels_a_tab_drag() {
     h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
     h.run_steps(3);
     assert_eq!(h.state().win.views.iter().map(|view| view.id).collect::<Vec<_>>(), ids, "cancelled: nothing moved");
+    assert_eq!(h.state().drag_events(), ["cancelled: Escape"], "and says why");
     // The cancel ends with the button: the same drag again moves the tab.
     let to = tab(&h, "last.pdf").right_center() + egui::vec2(20.0, 0.0);
     drag_named_tab(&mut h, "first.pdf", to, true);
@@ -1869,6 +1870,8 @@ fn losing_the_keyboard_or_a_dialog_cancels_a_tab_drag() {
         h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
         h.run_steps(3);
         assert_eq!(h.state().win.views.iter().map(|view| view.id).collect::<Vec<_>>(), ids, "{how}: nothing moved");
+        let why = if how == "focus" { "cancelled: its window lost the keyboard" } else { "cancelled: a dialog opened" };
+        assert_eq!(h.state().drag_events(), [why], "{how}: says why, once");
     }
 }
 

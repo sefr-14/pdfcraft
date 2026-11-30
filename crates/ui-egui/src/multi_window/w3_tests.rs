@@ -180,3 +180,61 @@ fn a_drag_no_pass_continues_is_forgotten() {
     h.run_steps(3);
     assert!(h.state().windows.drag.is_none());
 }
+
+/// How each drag out of a window ended is kept, in order, and reported by `ui.windows`: a drag
+/// that makes no window says why (the Windows check `d_detach` reads it). Only endings and the
+/// leaving are noted, never every pass, and only the latest are kept.
+#[test]
+fn how_each_drag_out_of_a_window_ended_is_kept_and_reported() {
+    let (mut h, id) = two_windows();
+    let app = h.state_mut();
+    assert!(app.drag_events().is_empty());
+    // Onto the desktop: a new window.
+    let pos = from_first(300.0, 1000.0);
+    assert!(drag(app, 1, pos, false));
+    assert!(drag(app, 1, pos, false));
+    assert!(drag(app, 1, pos, true));
+    assert_eq!(app.drag_events(), ["left its window", "released: on the desktop"]);
+    let _ = id;
+    let w = crate::control::Host::windows(&*app);
+    assert_eq!(w["drag_events"][1], "released: on the desktop");
+    // Let go back over its own window after leaving it: said so.
+    let (mut h, _id) = two_windows();
+    let app = h.state_mut();
+    assert!(drag(app, 1, from_first(300.0, 1000.0), false));
+    assert!(!drag(app, 1, from_first(300.0, 300.0), true));
+    assert_eq!(app.drag_events(), ["left its window", "released: over its own window"]);
+    assert_eq!(app.window_count(), 2, "nothing made");
+    // Several windows turned off during the drag.
+    assert!(drag(app, 1, from_first(300.0, 1000.0), false));
+    app.keep_one_window = true;
+    assert!(!drag(app, 1, from_first(300.0, 1000.0), false));
+    assert!(!drag(app, 1, from_first(300.0, 1000.0), true));
+    assert_eq!(&app.drag_events()[2..], ["left its window", "ended: moving tabs between windows became unavailable"]);
+    app.keep_one_window = false;
+    // A drag that no pass continues.
+    assert!(drag(app, 1, from_first(300.0, 1000.0), false));
+    if let Some(d) = app.windows.drag.as_mut() {
+        d.pass = 0;
+    }
+    h.run_steps(3);
+    assert_eq!(h.state().drag_events().last(), Some(&"abandoned: the window it came from stopped continuing it"));
+    // Only the latest are kept.
+    let app = h.state_mut();
+    for _ in 0..40 {
+        app.note_drag("left its window");
+    }
+    assert_eq!(app.drag_events().len(), crate::multi_window::drag::DRAG_EVENTS);
+}
+
+/// The window's own position not being known when a dragged tab is let go is said too.
+#[test]
+fn a_tab_let_go_with_its_windows_position_unknown_says_so() {
+    let (mut h, _id) = two_windows();
+    let app = h.state_mut();
+    app.win.frame.inner = None;
+    app.win.frame.outer = None;
+    assert!(!drag(app, 1, from_first(300.0, 1000.0), true));
+    assert_eq!(app.drag_events(), ["released: the window's own position is not known"]);
+    assert_eq!(app.window_count(), 2);
+}

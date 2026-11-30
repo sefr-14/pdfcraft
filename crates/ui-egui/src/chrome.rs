@@ -381,6 +381,15 @@ fn tab_drag(app: &mut PdfCraftApp, ui: &egui::Ui, slots: &[(usize, Rect)], dragg
     let escape = ui.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })));
     let lost = app.modal_open() || !ui.input(|i| i.focused);
     if app.win.cancelled_drag || escape || lost {
+        if !app.win.cancelled_drag {
+            app.note_drag(if escape {
+                "cancelled: Escape"
+            } else if app.modal_open() {
+                "cancelled: a dialog opened"
+            } else {
+                "cancelled: its window lost the keyboard"
+            });
+        }
         app.win.cancelled_drag = !released;
         app.win.panes.drop_hint = None;
         app.end_cross_drag(ui.ctx());

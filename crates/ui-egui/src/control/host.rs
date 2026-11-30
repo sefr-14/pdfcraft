@@ -72,6 +72,8 @@ impl Host for crate::PdfCraftApp {
             "keep_one_window": self.keep_one_window,
             "assistive_technology": self.windows.assistive,
             "one_window_enforced_by": self.windows.assistive.then_some("assistive_technology"),
+            // How the latest drags of a tab out of its window ended, oldest first.
+            "drag_events": self.windows.drag_events,
         })
     }
 

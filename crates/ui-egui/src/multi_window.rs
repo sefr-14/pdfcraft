@@ -141,6 +141,10 @@ pub struct Windows {
     pub(crate) root_ppp: f32,
     /// A tab being dragged out of its window (W3), while it is.
     pub(crate) drag: Option<CrossDrag>,
+    /// How the latest drags of a tab out of its window went, oldest first, at most
+    /// [`drag::DRAG_EVENTS`] (for the control channel and the log: a drag that makes no window
+    /// says why).
+    pub(crate) drag_events: Vec<&'static str>,
     /// An assistive technology is in use (PRD §5), as the platform said at the first window's
     /// last pass: every document is kept in one window.
     pub(crate) assistive: bool,
@@ -286,7 +290,7 @@ pub(crate) enum PassOutcome {
 /// A window: the main one (`None`) or another.
 pub type WindowKey = Option<WindowId>;
 
-mod drag;
+pub(crate) mod drag;
 mod restore;
 pub use drag::set_tracking as set_drag_tracking;
 pub(crate) use drag::{CrossDrag, WindowFrame, marker_x};

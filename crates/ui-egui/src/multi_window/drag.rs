@@ -28,6 +28,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use egui::{Pos2, Rect};
 
+/// How many of the latest drag events [`super::Windows::drag_events`] keeps.
+pub(crate) const DRAG_EVENTS: usize = 16;
+
 use super::WindowKey;
 use crate::PdfCraftApp;
 
@@ -183,6 +186,10 @@ impl PdfCraftApp {
             self.win.drag_pos = None;
             self.win.drag_grab = None;
         } else if !ctx.input(|i| i.focused) || self.modal_open() {
+            // Said once, for a tab being dragged (the strip's drag has taken hold of it).
+            if !self.win.cancelled_drag && self.win.drag_grab.is_some() {
+                self.note_drag(if self.modal_open() { "cancelled: a dialog opened" } else { "cancelled: its window lost the keyboard" });
+            }
             self.win.cancelled_drag = true;
         }
         let pass = ctx.cumulative_pass_nr();
@@ -190,6 +197,7 @@ impl PdfCraftApp {
             && drag.from == self.current_window()
             && drag.pass.saturating_add(1) < pass
         {
+            self.note_drag("abandoned: the window it came from stopped continuing it");
             self.end_cross_drag(ctx);
         }
     }
@@ -200,16 +208,31 @@ impl PdfCraftApp {
     /// it, and carries out the drop on release.
     pub(crate) fn tab_dragged_out(&mut self, ctx: &egui::Context, index: usize, view: crate::canvas::ViewKey, pos: Pos2, released: bool) -> bool {
         if !self.cross_drag_available() {
+            if self.windows.drag.is_some() {
+                self.note_drag("ended: moving tabs between windows became unavailable");
+            }
             self.end_cross_drag(ctx);
             return false;
         }
         let from = self.current_window();
-        let Some(px) = self.win.frame.desktop(pos) else { return false };
+        let Some(px) = self.win.frame.desktop(pos) else {
+            if released {
+                self.note_drag("released: the window's own position is not known");
+            }
+            return false;
+        };
         let frames: Vec<(WindowKey, WindowFrame)> = self.window_uis().into_iter().map(|(key, ui)| (key, ui.frame.clone())).collect();
         let under = under(&frames, &self.windows.focus_order, from, px);
         let tabs = self.win.views.len();
         let target = match under {
             Under::Own => {
+                // Let go outside the window's own area yet hit as this window: its frame is not
+                // where the pointer says it is.
+                let inside = self.win.frame.inner.is_some_and(|r| Rect::from_min_size(Pos2::ZERO, r.size()).contains(pos));
+                if released && (self.windows.drag.is_some() || !inside) {
+                    log::info!("tab drag between windows: let go at {px:?} over its own window, frame {:?}", self.win.frame.outer);
+                    self.note_drag("released: over its own window");
+                }
                 self.end_cross_drag(ctx);
                 return false;
             }
@@ -224,6 +247,12 @@ impl PdfCraftApp {
             },
         };
         if released {
+            log::info!("tab drag between windows: let go at {px:?} over {target:?}");
+            self.note_drag(match target {
+                CrossTarget::Strip { .. } => "released: on another window's tab strip",
+                CrossTarget::Desktop { .. } => "released: on the desktop",
+                CrossTarget::Invalid { .. } => "released: where it can't go",
+            });
             self.end_cross_drag(ctx);
             let grab = self.win.drag_grab.unwrap_or(pos);
             self.drop_tab_out(from, view, target, grab);
@@ -235,6 +264,9 @@ impl PdfCraftApp {
             CrossTarget::Invalid { .. } => egui::CursorIcon::NoDrop,
         });
         let previous = self.windows.drag.map(|d| d.target);
+        if previous.is_none() {
+            self.note_drag("left its window");
+        }
         self.windows.drag = Some(CrossDrag { from, view, target, pass: ctx.cumulative_pass_nr() });
         // The strip under the pointer draws its marker; the one it left takes it away.
         if previous != Some(target) {
@@ -258,6 +290,23 @@ impl PdfCraftApp {
                 }
             }
         }
+    }
+
+    /// How the latest drags of a tab out of its window went, oldest first (what `ui.windows`
+    /// reports as `drag_events`).
+    pub fn drag_events(&self) -> &[&'static str] {
+        &self.windows.drag_events
+    }
+
+    /// Record how a drag of a tab out of its window went (`event`), in the log and for the control
+    /// channel's `ui.windows`, keeping the latest [`DRAG_EVENTS`].
+    pub(crate) fn note_drag(&mut self, event: &'static str) {
+        log::info!("tab drag between windows: {event}");
+        let events = &mut self.windows.drag_events;
+        if events.len() >= DRAG_EVENTS {
+            events.remove(0);
+        }
+        events.push(event);
     }
 
     /// Stop a drag between windows, if one is under way: nothing moves.
