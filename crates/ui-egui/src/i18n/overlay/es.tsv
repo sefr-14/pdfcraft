@@ -132,6 +132,7 @@
 	Several windows are off while an assistive technology, such as a screen reader, is in use: it can't read the other windows yet.	Las ventanas adicionales están desactivadas mientras se usa una tecnología de asistencia, como un lector de pantalla: aún no puede leer las demás ventanas.
 	An assistive technology, such as a screen reader, is in use: every document is back in this window.	Se está usando una tecnología de asistencia, como un lector de pantalla: todos los documentos vuelven a estar en esta ventana.
 	On while an assistive technology, such as a screen reader, is in use. Your choice here applies again when it isn't.	Activado mientras se usa una tecnología de asistencia, como un lector de pantalla. Su elección vuelve a aplicarse cuando deje de usarse.
+	On because an assistive technology, such as a screen reader, has used PDF Overlay since it started. Your choice here applies again after PDF Overlay restarts without one.	Activado porque una tecnología de asistencia, como un lector de pantalla, ha usado PDF Overlay desde que se inició. Su elección vuelve a aplicarse cuando PDF Overlay se reinicie sin ella.
 	There is only one window.	Solo hay una ventana.
 	A window's only tab can't move to a new window.	La única pestaña de una ventana no se puede mover a una ventana nueva.
 	The tab is in that window already.	La pestaña ya está en esa ventana.

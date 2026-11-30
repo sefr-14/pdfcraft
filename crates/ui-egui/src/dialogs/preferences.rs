@@ -675,11 +675,7 @@ fn card_general(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut 
     // the preference stays as chosen and applies again afterwards.
     #[cfg(not(target_arch = "wasm32"))]
     if app.windows.assistive {
-        ctx.label_secondary(
-            ui,
-            tl!("On while an assistive technology, such as a screen reader, is in use. Your choice here applies again when it isn't."),
-            t,
-        );
+        ctx.label_secondary(ui, tl!(crate::platform::assistive::FALLBACK_NOTE), t);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
