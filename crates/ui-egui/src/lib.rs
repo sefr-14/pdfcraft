@@ -356,6 +356,10 @@ pub struct PdfCraftApp {
     /// Tests: act as if native windows were available (the test harness has none).
     #[cfg(test)]
     pub(crate) force_native_windows: bool,
+    /// Tests: act as if an assistive technology were (or weren't) in use, instead of asking the
+    /// platform.
+    #[cfg(test)]
+    pub(crate) force_assistive: Option<bool>,
     /// Tests: the documents a pass suspended the rendering of (`finish_render_frame`).
     #[cfg(test)]
     pub(crate) suspended_docs: Vec<DocId>,

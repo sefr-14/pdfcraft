@@ -129,6 +129,9 @@
 	Only one window can be used here.	Aquí solo se puede usar una ventana.
 	Several windows aren't available on macOS yet.	Varias ventanas aún no están disponibles en macOS.
 	Turn off "Keep all documents in one window" in Preferences to use several windows.	Desactive «Mantener todos los documentos en una ventana» en Preferencias para usar varias ventanas.
+	Several windows are off while an assistive technology, such as a screen reader, is in use: it can't read the other windows yet.	Las ventanas adicionales están desactivadas mientras se usa una tecnología de asistencia, como un lector de pantalla: aún no puede leer las demás ventanas.
+	An assistive technology, such as a screen reader, is in use: every document is back in this window.	Se está usando una tecnología de asistencia, como un lector de pantalla: todos los documentos vuelven a estar en esta ventana.
+	On while an assistive technology, such as a screen reader, is in use. Your choice here applies again when it isn't.	Activado mientras se usa una tecnología de asistencia, como un lector de pantalla. Su elección vuelve a aplicarse cuando deje de usarse.
 	There is only one window.	Solo hay una ventana.
 	A window's only tab can't move to a new window.	La única pestaña de una ventana no se puede mover a una ventana nueva.
 	The tab is in that window already.	La pestaña ya está en esa ventana.

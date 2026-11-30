@@ -671,6 +671,16 @@ fn card_general(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut 
     if ctx.checkbox(ui, &mut app.keep_one_window, tl!("Keep all documents in one window"), t).changed() && app.keep_one_window {
         app.merge_all_windows();
     }
+    // PRD §5: kept to one window over the preference while an assistive technology is in use;
+    // the preference stays as chosen and applies again afterwards.
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.windows.assistive {
+        ctx.label_secondary(
+            ui,
+            tl!("On while an assistive technology, such as a screen reader, is in use. Your choice here applies again when it isn't."),
+            t,
+        );
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     {

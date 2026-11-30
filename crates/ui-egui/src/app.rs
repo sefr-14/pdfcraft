@@ -76,6 +76,8 @@ impl PdfCraftApp {
             #[cfg(test)]
             force_native_windows: false,
             #[cfg(test)]
+            force_assistive: None,
+            #[cfg(test)]
             suspended_docs: Vec::new(),
             session: Session::new(),
             status_captions_lang: None,

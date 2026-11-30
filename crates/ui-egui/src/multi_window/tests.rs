@@ -427,3 +427,6 @@ mod w3;
 
 #[path = "w4_tests.rs"]
 mod w4;
+
+#[path = "a11y_tests.rs"]
+mod a11y;

@@ -67,6 +67,11 @@ impl Host for crate::PdfCraftApp {
             // Whether tabs can move to other windows here; when not, why.
             "available": unavailable.is_none(),
             "unavailable_reason": unavailable,
+            // The user's preference, and what is enforced over it: one window while an assistive
+            // technology is in use (PRD §5), whatever the preference says.
+            "keep_one_window": self.keep_one_window,
+            "assistive_technology": self.windows.assistive,
+            "one_window_enforced_by": self.windows.assistive.then_some("assistive_technology"),
         })
     }
 
@@ -225,6 +230,10 @@ impl Host for crate::PdfCraftApp {
             out.insert("guides".into(), Value::Array(guides));
         }
         state["windows"] = self.windows_state();
+        // PRD §5: an assistive technology is in use, so every document is kept in one window
+        // (the preference `keep_one_window` is the user's choice, unchanged by it).
+        state["assistive_technology"] = json!(self.windows.assistive);
+        state["keep_one_window"] = json!(self.keep_one_window);
         // The last frame's CPU time in milliseconds, every window's passes included.
         state["frame_cpu_ms"] = json!(self.last_frame_cpu.map(|s| (f64::from(s) * 1000.0 * 100.0).round() / 100.0));
         // The window the last file dialog belongs to (1 is the first window), and whether it was
@@ -327,7 +336,7 @@ impl crate::PdfCraftApp {
     /// `ui.window.close {window}` and `ui.window.focus {window}`: the Window menu's commands for
     /// any window (1 is the first, as `ui.windows` numbers them) and tab (0-based, as `ui.state`
     /// numbers them). Checked here; done between this pass and the next, as the menu's are.
-    fn control_window_action(&mut self, method: &str, p: &Value) -> Reply {
+    pub(crate) fn control_window_action(&mut self, method: &str, p: &Value) -> Reply {
         use crate::multi_window::WindowOp;
         let count = self.window_count();
         let window_param = |key: &str, default: Option<u64>| -> Result<usize, String> {
@@ -354,8 +363,13 @@ impl crate::PdfCraftApp {
                 }
                 let to = if method == "ui.window.move" { Some(key_of(self, window_param("to", None)?)?) } else { None };
                 if let Some(reason) = self.move_unavailable_from(from, tabs, tab, to) {
-                    let hint =
-                        if self.windows_unavailable().is_some() { " (ui.set key=keep_one_window value=false allows several windows)" } else { "" };
+                    // The preference is the one reason an agent may change; an assistive
+                    // technology in use (PRD §5) is not.
+                    let hint = if self.windows_unavailable().is_some() && !self.windows.assistive && self.keep_one_window {
+                        " (ui.set key=keep_one_window value=false allows several windows)"
+                    } else {
+                        ""
+                    };
                     return Err(format!("{method}: {reason}{hint}"));
                 }
                 let view = self.window_uis().get(from_index).and_then(|(_, ui)| ui.views.get(tab)).map(|v| crate::canvas::ViewKey(v.view_key()));

@@ -141,6 +141,12 @@ pub struct Windows {
     pub(crate) root_ppp: f32,
     /// A tab being dragged out of its window (W3), while it is.
     pub(crate) drag: Option<CrossDrag>,
+    /// An assistive technology is in use (PRD §5), as the platform said at the first window's
+    /// last pass: every document is kept in one window.
+    pub(crate) assistive: bool,
+    /// The fallback has told the user it brought the windows' documents back (once each time
+    /// an assistive technology starts being used).
+    pub(crate) assistive_told: bool,
 }
 
 impl Windows {
@@ -152,6 +158,13 @@ impl Windows {
         id
     }
 }
+
+/// Why several windows are off while an assistive technology is in use (PRD §5).
+pub(crate) const ASSISTIVE_REASON: &str =
+    "Several windows are off while an assistive technology, such as a screen reader, is in use: it can't read the other windows yet.";
+
+/// Told once when that brought the other windows' documents back to the first window.
+const ASSISTIVE_GATHERED: &str = "An assistive technology, such as a screen reader, is in use: every document is back in this window.";
 
 /// A window panicking in this many passes in a row is given up: its tabs go back (unlike the main
 /// window, which has nowhere to give them, it needn't end the app).
@@ -397,10 +410,20 @@ impl PdfCraftApp {
         if host.embedded() {
             self.restoring = None;
         }
+        self.note_assistive_technology();
         self.restore_windows();
         self.apply_window_ops();
         if !self.windows.others.is_empty() && (host.embedded() || self.windows_unavailable().is_some()) {
-            self.merge_all_windows();
+            // Without native windows there is nowhere else for the tabs: at once. Otherwise
+            // not while a question or a drag is open (`consolidation_waits`).
+            if host.embedded() || !self.consolidation_waits() {
+                let assistive = self.windows.assistive;
+                self.merge_all_windows();
+                if assistive && !self.windows.assistive_told {
+                    self.windows.assistive_told = true;
+                    self.notify_tr(ASSISTIVE_GATHERED);
+                }
+            }
         }
         let ids: Vec<WindowId> = self.windows.others.iter().map(|w| w.id).collect();
         let mut failed = Vec::new();
@@ -581,6 +604,9 @@ impl PdfCraftApp {
         }
         for op in std::mem::take(&mut self.windows.pending) {
             match op {
+                // Asked for before several windows went off (an assistive technology starting,
+                // the preference turned on): no window is made or added to now.
+                WindowOp::MoveToNew { .. } | WindowOp::MoveTo { to: Some(_), .. } if self.windows_unavailable().is_some() => {}
                 WindowOp::MoveToNew { from, view, geometry } => self.move_to_new_window(from, view, geometry),
                 WindowOp::MoveTo { from, view, to, at } => self.move_to_window(from, view, to, at),
                 WindowOp::MergeAll => self.merge_all_windows(),
@@ -817,12 +843,40 @@ impl PdfCraftApp {
     }
 
     /// Why several windows can't be used here, or `None` when they can.
+    /// Ask the platform whether an assistive technology is in use (once per frame, from the
+    /// first window's pass).
+    pub(crate) fn note_assistive_technology(&mut self) {
+        #[cfg(test)]
+        let now = self.force_assistive.unwrap_or_else(crate::platform::assistive::active);
+        #[cfg(not(test))]
+        let now = crate::platform::assistive::active();
+        if now != self.windows.assistive {
+            log::info!(
+                "assistive technology {}: several windows {}",
+                if now { "in use" } else { "no longer in use" },
+                if now { "off" } else { "allowed again" }
+            );
+            self.windows.assistive = now;
+            self.windows.assistive_told = false;
+        }
+    }
+
+    /// Whether gathering every window's tabs into the first window must wait: a question or
+    /// dialog is open (it may be about one of those windows, and keeps its protections), or a
+    /// tab is being dragged between windows. Meanwhile no tab can leave the first window.
+    fn consolidation_waits(&self) -> bool {
+        self.modal_open() || self.windows.drag.is_some()
+    }
+
     pub(crate) fn windows_unavailable(&self) -> Option<&'static str> {
         if !self.native_windows_here() {
             Some("Only one window can be used here.")
         } else if cfg!(target_os = "macos") && !self.native_windows_forced() {
             // O-5: until quitting and closing several windows can be told apart there.
             Some("Several windows aren't available on macOS yet.")
+        } else if self.windows.assistive {
+            // PRD §5: the other windows aren't accessible yet. The preference is left as it is.
+            Some(ASSISTIVE_REASON)
         } else if self.keep_one_window {
             Some("Turn off \"Keep all documents in one window\" in Preferences to use several windows.")
         } else {

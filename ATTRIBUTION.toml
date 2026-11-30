@@ -3143,7 +3143,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "translation"
 usage = "Spanish UI strings of this fork, merged over craft-i18n's by crates/ui-egui/build.rs"
-sha256 = "899e552c88a016c80cbfb5b67e75970db2e336696da392589519beb42e004a6c"
+sha256 = "075e928e850bb5b97fb79c01fb079a2963a74ec6f550939055cd8dea2c9734e6"
 
 [[asset]]
 path = "crates/ui-egui/src/i18n/overlay/fi.tsv"

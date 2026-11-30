@@ -416,3 +416,20 @@ fn the_frame_comes_from_the_first_windows_rects() {
     app.win.frame.outer = None;
     assert_eq!(app.decoration(), Vec2::ZERO);
 }
+
+/// PRD §5: with an assistive technology in use at start, a saved arrangement of several
+/// windows reopens every file in the first window.
+#[test]
+fn an_assistive_technology_at_start_opens_every_file_in_one_window() {
+    let (dir, paths) = files("assistive");
+    let mut h = fresh(false);
+    h.state_mut().force_assistive = Some(true);
+    let saved = session(&paths[..3], json!([{ "files": [&paths[1]] }, { "files": [&paths[2]] }]), &paths[0]);
+    let _host = restart(&mut h, &saved);
+    let app = h.state_mut();
+    let mut host = Host::new(app);
+    app.show_other_windows(&mut host);
+    assert_eq!(app.window_count(), 1);
+    assert_eq!(names(app), vec![vec!["a.pdf".to_string(), "b.pdf".into(), "c.pdf".into()]]);
+    let _ = std::fs::remove_dir_all(dir);
+}
