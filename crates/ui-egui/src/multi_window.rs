@@ -198,6 +198,24 @@ pub struct Limits {
     /// The monitor's usable area in desktop points, when the platform says. egui 0.37 reports a
     /// monitor's size but not where it is or which part is usable, so this is often `None`.
     pub usable: Option<Rect>,
+    /// How much larger than its inner size the window is, in points: its title bar and borders
+    /// (outer size − inner size), so the whole window is kept inside, not just its inside.
+    /// Zero when the platform doesn't say.
+    pub frame: Vec2,
+}
+
+impl Limits {
+    /// These limits for a window whose title bar and borders take `frame` points.
+    #[must_use]
+    pub fn with_frame(self, frame: Vec2) -> Self {
+        Limits { frame, ..self }
+    }
+}
+
+/// A window frame's side: finite, not negative, and no larger than any title bar and borders
+/// could be (in points at `ppp`).
+fn frame_side(v: f32, ppp: f32) -> f32 {
+    if v.is_finite() { v.clamp(0.0, 512.0 / ppp) } else { 0.0 }
 }
 
 /// A window's checked position and inner size, in points.
@@ -214,18 +232,21 @@ fn finite_positive(v: Option<f32>) -> Option<f32> {
 
 /// Make a requested position and size safe to create a window with: finite numbers, sides between
 /// [`MIN_SIDE_PT`] and the smaller of the monitor and [`MAX_SIDE_PX`], a corner within
-/// [`MAX_COORD_PX`] of the desktop origin and, when the usable area is known, inside it. Whatever
-/// comes in, what comes out can be given to `ViewportBuilder`.
+/// [`MAX_COORD_PX`] of the desktop origin and, when the usable area is known, inside it: the whole
+/// window, its title bar and borders (`limits.frame`) included, as `pos` is the window's outer
+/// corner and `size` its inner size. Whatever comes in, what comes out can be given to
+/// `ViewportBuilder`.
 pub fn validate(pos: Option<Pos2>, size: Vec2, limits: Limits) -> Geometry {
     let ppp = finite_positive(Some(limits.ppp)).unwrap_or(1.0);
     let usable = limits.usable.filter(|r| r.min.is_finite() && r.max.is_finite() && r.width() > 0.0 && r.height() > 0.0);
+    let frame = Vec2::new(frame_side(limits.frame.x, ppp), frame_side(limits.frame.y, ppp));
     let mut max = Vec2::splat(MAX_SIDE_PX / ppp);
     if let Some(m) = limits.monitor {
-        max.x = finite_positive(Some(m.x)).map_or(max.x, |w| w.min(max.x));
-        max.y = finite_positive(Some(m.y)).map_or(max.y, |h| h.min(max.y));
+        max.x = finite_positive(Some(m.x - frame.x)).map_or(max.x, |w| w.min(max.x));
+        max.y = finite_positive(Some(m.y - frame.y)).map_or(max.y, |h| h.min(max.y));
     }
     if let Some(u) = usable {
-        max = max.min(u.size());
+        max = max.min(u.size() - frame);
     }
     let side = |want: f32, fallback: f32, max: f32| {
         let want = if want.is_finite() && want > 0.0 { want } else { fallback };
@@ -237,7 +258,10 @@ pub fn validate(pos: Option<Pos2>, size: Vec2, limits: Limits) -> Geometry {
     let pos = pos.filter(|p| p.x.is_finite() && p.y.is_finite()).map(|p| {
         let p = Pos2::new(p.x.clamp(-reach, reach), p.y.clamp(-reach, reach));
         match usable {
-            Some(u) => Pos2::new(p.x.clamp(u.min.x, (u.max.x - size.x).max(u.min.x)), p.y.clamp(u.min.y, (u.max.y - size.y).max(u.min.y))),
+            Some(u) => {
+                let outer = size + frame;
+                Pos2::new(p.x.clamp(u.min.x, (u.max.x - outer.x).max(u.min.x)), p.y.clamp(u.min.y, (u.max.y - outer.y).max(u.min.y)))
+            }
             None => p,
         }
     });
@@ -1024,20 +1048,22 @@ impl PdfCraftApp {
     /// Where a window made from the current one goes (O-3): 32 px from it, on its monitor, inside
     /// that monitor's usable area, the size of the current window.
     pub(crate) fn new_window_geometry(&self) -> Geometry {
-        let Some(ctx) = &self.ctx else { return validate(None, FALLBACK_SIZE, Limits { ppp: 1.0, monitor: None, usable: None }) };
+        let Some(ctx) = &self.ctx else { return validate(None, FALLBACK_SIZE, Limits { ppp: 1.0, monitor: None, usable: None, frame: Vec2::ZERO }) };
         let (outer, inner, ppp, monitor) = ctx.input(|i| {
             let v = i.viewport();
             (v.outer_rect, v.inner_rect, v.native_pixels_per_point.unwrap_or(i.pixels_per_point), v.monitor_size)
         });
         let size = inner.map_or(FALLBACK_SIZE, |r| r.size());
         let ppp = finite_positive(Some(ppp)).unwrap_or(1.0);
+        // The new window has this one's title bar and borders.
+        let frame = outer.zip(inner).map_or(Vec2::ZERO, |(o, i)| (o.size() - i.size()).max(Vec2::ZERO));
         match outer {
             Some(outer) => {
                 let area = crate::platform::monitors::monitor_at(outer.center() * ppp);
-                beside(outer, size, limits_on(area, ppp, monitor))
+                beside(outer, size, limits_on(area, ppp, monitor).with_frame(frame))
             }
             // Wayland: windows can't be placed; the platform picks.
-            None => validate(None, size, Limits { ppp, monitor, usable: None }),
+            None => validate(None, size, Limits { ppp, monitor, usable: None, frame }),
         }
     }
 }
@@ -1091,8 +1117,8 @@ pub fn limits_on(area: Option<crate::platform::monitors::MonitorArea>, ppp: f32,
     let ppp = finite_positive(Some(ppp)).unwrap_or(1.0);
     let points = |r: Rect| Rect::from_min_max((r.min.to_vec2() / ppp).to_pos2(), (r.max.to_vec2() / ppp).to_pos2());
     match area {
-        Some(a) => Limits { ppp, monitor: Some(a.bounds.size() / ppp), usable: Some(points(a.work)) },
-        None => Limits { ppp, monitor: monitor_size, usable: None },
+        Some(a) => Limits { ppp, monitor: Some(a.bounds.size() / ppp), usable: Some(points(a.work)), frame: Vec2::ZERO },
+        None => Limits { ppp, monitor: monitor_size, usable: None, frame: Vec2::ZERO },
     }
 }
 

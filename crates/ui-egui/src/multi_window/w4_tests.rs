@@ -219,16 +219,31 @@ fn the_first_window_keeps_a_tab_when_its_own_files_are_gone() {
 fn a_saved_place_is_used_only_on_a_monitor_there_now() {
     let monitor = crate::monitors::MonitorArea::whole(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0)));
     let place = SavedPlace { x: 100, y: 80, width: 800, height: 600, maximized: false };
-    assert_eq!(place_on(place, 2.0, Some(monitor)), Some(Geometry { pos: Some(pos2(50.0, 40.0)), size: vec2(400.0, 300.0) }));
+    assert_eq!(place_on(place, 2.0, Some(monitor), vec2(0.0, 0.0)), Some(Geometry { pos: Some(pos2(50.0, 40.0)), size: vec2(400.0, 300.0) }));
     // Too large for the monitor: kept inside it.
     let big = SavedPlace { x: 1500, y: 900, width: 3000, height: 2000, maximized: false };
-    let g = place_on(big, 1.0, Some(monitor)).expect("on the monitor");
+    let g = place_on(big, 1.0, Some(monitor), vec2(0.0, 0.0)).expect("on the monitor");
     let r = Rect::from_min_size(g.pos.unwrap(), g.size);
     assert!(monitor.bounds.contains_rect(r), "{r:?}");
     // On a monitor that is gone (the nearest one doesn't hold it), or none known: not used.
     let gone = SavedPlace { x: 4000, y: 100, width: 800, height: 600, maximized: false };
-    assert_eq!(place_on(gone, 1.0, Some(monitor)), None);
-    assert_eq!(place_on(place, 1.0, None), None);
+    assert_eq!(place_on(gone, 1.0, Some(monitor), vec2(0.0, 0.0)), None);
+    assert_eq!(place_on(place, 1.0, None, vec2(0.0, 0.0)), None);
+}
+
+/// A saved place is kept on its monitor with its title bar and borders: a window saved as tall
+/// as the usable area comes back whole.
+#[test]
+fn a_saved_place_is_kept_inside_with_its_frame() {
+    let monitor = crate::monitors::MonitorArea {
+        bounds: Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0)),
+        work: Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1032.0)),
+        work_known: true,
+    };
+    let place = SavedPlace { x: 162, y: 112, width: 1440, height: 920, maximized: false };
+    let frame = vec2(16.0, 39.0);
+    let g = place_on(place, 1.0, Some(monitor), frame).expect("on the monitor");
+    assert!(monitor.work.contains_rect(Rect::from_min_size(g.pos.unwrap(), g.size + frame)), "{g:?}");
 }
 
 /// The pixels a restored window is put at (from its own pass) are kept inside the monitor too:

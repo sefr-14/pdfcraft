@@ -161,7 +161,9 @@ impl PdfCraftApp {
     pub(crate) fn restored_geometry(&self, place: Option<SavedPlace>) -> Geometry {
         let ppp = super::finite_positive(Some(self.windows.root_ppp)).unwrap_or(1.0);
         let area = place.and_then(|p| crate::platform::monitors::monitor_at(grip(p)));
-        place.and_then(|p| place_on(p, ppp, area)).unwrap_or_else(|| self.new_window_geometry())
+        // Its title bar and borders are kept inside too (the first window's, in points).
+        let frame = self.decoration() / ppp;
+        place.and_then(|p| place_on(p, ppp, area, frame)).unwrap_or_else(|| self.new_window_geometry())
     }
 }
 
@@ -176,7 +178,7 @@ fn grip(place: SavedPlace) -> Pos2 {
 pub(crate) fn kept_on(place: SavedPlace, frame: Vec2, area: Option<crate::monitors::MonitorArea>) -> Option<SavedPlace> {
     let frame = Vec2::new(finite_or_zero(frame.x), finite_or_zero(frame.y));
     let whole = SavedPlace { width: place.width.saturating_add(frame.x as u32), height: place.height.saturating_add(frame.y as u32), ..place };
-    let g = place_on(whole, 1.0, area)?;
+    let g = place_on(whole, 1.0, area, Vec2::ZERO)?;
     let pos = g.pos?;
     let size = (g.size - frame).max(Vec2::splat(1.0));
     Some(SavedPlace { x: pos.x.round() as i32, y: pos.y.round() as i32, width: size.x.round() as u32, height: size.y.round() as u32, ..place })
@@ -188,13 +190,14 @@ fn finite_or_zero(v: f32) -> f32 {
 }
 
 /// `place` (physical pixels) on the monitor `area` the platform found nearest it, in points at
-/// `ppp`, kept inside that monitor; `None` when its title bar is on no monitor there now.
-pub(crate) fn place_on(place: SavedPlace, ppp: f32, area: Option<crate::monitors::MonitorArea>) -> Option<Geometry> {
+/// `ppp`, kept inside that monitor with its title bar and borders (`frame`, points); `None` when
+/// its title bar is on no monitor there now.
+pub(crate) fn place_on(place: SavedPlace, ppp: f32, area: Option<crate::monitors::MonitorArea>, frame: Vec2) -> Option<Geometry> {
     let area = area.filter(|m| m.bounds.contains(grip(place)))?;
     let ppp = super::finite_positive(Some(ppp)).unwrap_or(1.0);
     let size = Vec2::new(place.width as f32, place.height as f32) / ppp;
     let monitor = Some(area.bounds.size() / ppp);
-    Some(super::validate(Some(points(pos2(place.x as f32, place.y as f32), ppp)), size, super::limits_on(Some(area), ppp, monitor)))
+    Some(super::validate(Some(points(pos2(place.x as f32, place.y as f32), ppp)), size, super::limits_on(Some(area), ppp, monitor).with_frame(frame)))
 }
 
 fn points(px: Pos2, ppp: f32) -> Pos2 {

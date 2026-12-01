@@ -26,7 +26,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use egui::{Pos2, Rect};
+use egui::{Pos2, Rect, Vec2};
 
 /// How many of the latest drag events [`super::Windows::drag_events`] keeps.
 pub(crate) const DRAG_EVENTS: usize = 16;
@@ -344,7 +344,9 @@ impl PdfCraftApp {
         let monitor = self.ctx.as_ref().and_then(|c| c.input(|i| i.viewport().monitor_size));
         let area = crate::platform::monitors::monitor_at(px);
         let at = (px.to_vec2() / ppp - pos.to_vec2()).to_pos2();
-        super::validate(Some(at), size, super::limits_on(area, ppp, monitor))
+        // The new window has this one's title bar and borders.
+        let decoration = frame.inner.zip(frame.outer).map_or(Vec2::ZERO, |(i, o)| (o.size() - i.size()).max(Vec2::ZERO));
+        super::validate(Some(at), size, super::limits_on(area, ppp, monitor).with_frame(decoration))
     }
 }
 

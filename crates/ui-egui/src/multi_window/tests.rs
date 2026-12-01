@@ -9,7 +9,7 @@ use super::*;
 // ------------------------------------------------------------------------------- geometry
 
 fn limits(ppp: f32, monitor: Option<Vec2>, usable: Option<Rect>) -> Limits {
-    Limits { ppp, monitor, usable }
+    Limits { ppp, monitor, usable, frame: Vec2::ZERO }
 }
 
 /// A geometry any platform can make: finite, sides within the limits, corner within reach.
@@ -74,6 +74,43 @@ fn a_known_usable_area_keeps_the_whole_window_inside() {
     assert_eq!(g.pos, Some(Pos2::new(1320.0, 632.0)));
     let g = validate(Some(Pos2::new(-300.0, -20.0)), vec2(600.0, 400.0), limits(1.0, None, Some(usable)));
     assert_eq!(g.pos, Some(Pos2::new(0.0, 0.0)));
+}
+
+/// The whole window is kept inside the usable area, its title bar and borders included: the
+/// Windows checks (runs #55 and #57) found a new or restored window 1440×920 inside, with a 16×39
+/// frame, placed at (162, 112) and (84, 84) on a 1920×1032 work area, its bottom 31 and 3 visible
+/// pixels below it (39 and 11 counting the invisible resize border).
+#[test]
+fn the_whole_window_title_bar_and_borders_included_stays_in_the_usable_area() {
+    let usable = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1032.0));
+    let frame = vec2(16.0, 39.0);
+    let l = limits(1.0, Some(vec2(1920.0, 1080.0)), Some(usable)).with_frame(frame);
+    for at in [Pos2::new(162.0, 112.0), Pos2::new(84.0, 84.0), Pos2::new(58.0, 58.0), Pos2::new(1800.0, 1000.0)] {
+        let g = validate(Some(at), vec2(1440.0, 920.0), l);
+        let outer = Rect::from_min_size(g.pos.expect("placed"), g.size + frame);
+        assert!(usable.contains_rect(outer), "from {at:?}: {outer:?} outside {usable:?}");
+        assert_eq!(g.size, vec2(1440.0, 920.0), "it fits, so it keeps its size");
+    }
+    // Taller than the usable area with its frame: the inside shrinks so the whole window fits.
+    let g = validate(Some(Pos2::new(0.0, 0.0)), vec2(1440.0, 1032.0), l);
+    assert_eq!(g.size.y, 1032.0 - 39.0);
+    assert!(usable.contains_rect(Rect::from_min_size(g.pos.unwrap(), g.size + frame)));
+    // Beside a source window near the bottom, too (O-3).
+    let source = Rect::from_min_size(Pos2::new(130.0, 80.0), vec2(1456.0, 959.0));
+    let g = beside(source, vec2(1440.0, 920.0), l);
+    assert!(usable.contains_rect(Rect::from_min_size(g.pos.unwrap(), g.size + frame)), "{g:?}");
+    // At 150 %, in points.
+    let l = limits(1.5, None, Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 688.0)))).with_frame(vec2(11.0, 26.0));
+    let g = validate(Some(Pos2::new(100.0, 100.0)), vec2(960.0, 640.0), l);
+    assert!(
+        Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 688.0)).contains_rect(Rect::from_min_size(g.pos.unwrap(), g.size + vec2(11.0, 26.0))),
+        "{g:?}"
+    );
+    // A frame no platform has (non-finite, negative, absurd) is ignored or capped, never unsafe.
+    for frame in [vec2(f32::NAN, f32::INFINITY), vec2(-50.0, -50.0), vec2(1e9, 1e9)] {
+        let l = limits(1.0, None, Some(usable)).with_frame(frame);
+        assert_safe(validate(Some(Pos2::new(10.0, 10.0)), vec2(800.0, 600.0), l), l);
+    }
 }
 
 #[test]
