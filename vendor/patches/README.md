@@ -6,9 +6,10 @@ their review records. `vendor/egui` and `vendor/eframe` are that revision with t
 applied, and nothing else in their `src/` differs (checked 2026-12-01: the review branches' trees
 and the vendored `src/` compare equal).
 
-**Status: no upstream submission has been made.** Nothing here has been sent to storytold/egui or
-egui upstream. Sending them, and vendoring them into `Main`, each need the owner's explicit
-approval.
+**Status: vendored, by the owner's decision of 2026-12-01.** The owner approved keeping these five
+patches as vendored dependencies (`vendor/egui`, `vendor/eframe`) for the proposed integration
+pull request, with these review records and their provenance. No upstream submission has been
+made, and none is to be made at this stage.
 
 | # | Patch | Files | Review | Evidence |
 |---|---|---|---|---|
@@ -21,7 +22,7 @@ approval.
 eframe 0004 needs the AccessKit update already in `Cargo.lock` (accesskit_unix 0.24.1,
 accesskit_atspi_common 0.21.1: a second adapter panicked with 0.21.0).
 
-## Integration options (for the owner's decision)
+## Integration options
 
 1. **Vendor them in the integration pull request** (as the development branches already do):
    `vendor/egui` and `vendor/eframe` with these patches, `[patch]` entries pointing both crates
@@ -34,5 +35,5 @@ accesskit_atspi_common 0.21.1: a second adapter panicked with 0.21.0).
 3. **Hold several windows back** (the "Keep all documents in one window" preference is on by
    default and stays so): the patches would still be needed before several windows ship.
 
-Recommendation: option 1 for this release, each patch kept as its own reviewable file here;
-option 2 afterwards only if the owner approves submitting them.
+Decided (2026-12-01): option 1, vendored, each patch kept as its own reviewable file here; option
+2 only if the owner later approves submitting them.
