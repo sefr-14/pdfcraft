@@ -133,7 +133,7 @@ impl PdfCraftApp {
             w.pending_place = on_screen.map(|place| super::PendingPlace { place, set_at: None, tries: 0 });
             // Saved maximized: the system fits it to its monitor once maximized.
             if saved.place.is_some_and(|p| p.maximized) {
-                w.settle = false;
+                w.settle.stop();
             }
             if let Some(active) = saved.active.as_deref()
                 && let Some(i) = paths.iter().position(|p| p.as_deref().is_some_and(|p| same(p, active)))

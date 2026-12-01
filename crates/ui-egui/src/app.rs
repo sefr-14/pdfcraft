@@ -302,6 +302,7 @@ impl PdfCraftApp {
             ctx: None,
             #[cfg(not(target_arch = "wasm32"))]
             window_state: Default::default(),
+            root_settle: Default::default(),
             styled: false,
             fonts_ready: false,
             fonts_cjk: theme::CjkPreference::Default,
@@ -645,6 +646,8 @@ impl PdfCraftApp {
         self.poll_script_dialog(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.window_state.repair(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.root_settle.keep_whole(ctx, "the first window");
         self.dialog_epoch();
         // Notices raised outside `ui` (opened files, OS events, the control channel) translate too.
         let lang = i18n::Lang::from_pref(&self.language);

@@ -794,6 +794,9 @@ pub struct PdfCraftApp {
     /// The window's size and place kept across a minimized close (desktop).
     #[cfg(not(target_arch = "wasm32"))]
     pub window_state: window_state::WindowState,
+    /// The first window, in its first seconds: kept whole inside its monitor's usable area once
+    /// its frame is known (eframe restores it inside the monitor, not off the taskbar).
+    pub(crate) root_settle: crate::multi_window::Settle,
     styled: bool,
     fonts_ready: bool,
     /// The CJK fallback order the installed fonts follow (see `theme::installed_font_definitions`).

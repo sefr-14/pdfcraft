@@ -60,14 +60,8 @@ pub struct SecondaryWindow {
     /// A restored window's saved place (W4), set from its own first passes: see
     /// [`SecondaryWindow::place_on_screen`].
     pub(crate) pending_place: Option<PendingPlace>,
-    /// Still watching, in its first seconds, that the window is whole on its monitor once the
-    /// system says how large its title bar and borders are ([`SecondaryWindow::keep_whole_on_screen`]).
-    pub(crate) settle: bool,
-    /// Until when (egui time) it watches: set at its first pass.
-    pub(crate) settle_until: Option<f64>,
-    /// The outer rect (physical pixels) it was last moved from: not moved again until the system
-    /// has carried that out.
-    pub(crate) settle_moved_from: Option<Rect>,
+    /// In its first seconds, keeps the window whole on its monitor once its frame is known.
+    pub(crate) settle: Settle,
 }
 
 /// How long a new window watches that it is whole on its monitor, in seconds.
@@ -128,20 +122,43 @@ impl SecondaryWindow {
     }
 }
 
-impl SecondaryWindow {
-    /// In a new window's first [`SETTLE_SECONDS`], once its saved place (if any) is set: when the
-    /// system reports its title bar and borders, keep the whole window inside its monitor's
-    /// usable area, moving it (and shrinking it only if it can't fit) once. Where it was placed
-    /// before the frame was known (X11 reports it after the window shows), this is what keeps the
-    /// title bar and borders on screen. Maximized and full-screen windows are the system's to fit.
-    pub(crate) fn keep_whole_on_screen(&mut self, ctx: &egui::Context) {
-        if !self.settle || self.pending_place.is_some() {
+/// A window's first [`SETTLE_SECONDS`] on screen: once the system reports its title bar and
+/// borders, the whole window is kept inside its monitor's usable area, moved (and shrunk only if it
+/// can't fit) once. Where a window was placed before its frame was known (X11 reports it after the
+/// window shows; eframe restores the first window inside the monitor, not its usable area), this
+/// is what keeps the title bar and borders on screen and off the taskbar. Maximized and
+/// full-screen windows are the system's to fit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Settle {
+    active: bool,
+    /// Until when (egui time) it watches: set at the window's first pass.
+    until: Option<f64>,
+    /// The outer rect (physical pixels) it last moved the window from: not moved again until the
+    /// system has carried that out.
+    moved_from: Option<Rect>,
+}
+
+impl Default for Settle {
+    fn default() -> Self {
+        Settle { active: true, until: None, moved_from: None }
+    }
+}
+
+impl Settle {
+    /// Stop watching (a window restored maximized is the system's to fit).
+    pub(crate) fn stop(&mut self) {
+        self.active = false;
+    }
+
+    /// One pass of the window `ctx` is drawing (`what` names it in the log).
+    pub(crate) fn keep_whole(&mut self, ctx: &egui::Context, what: &str) {
+        if !self.active {
             return;
         }
         let now = ctx.input(|i| i.time);
-        let until = *self.settle_until.get_or_insert(now + SETTLE_SECONDS);
+        let until = *self.until.get_or_insert(now + SETTLE_SECONDS);
         if now > until {
-            self.settle = false;
+            self.active = false;
             return;
         }
         let (outer, inner, ppp, maximized, fullscreen) = ctx.input(|i| {
@@ -149,7 +166,7 @@ impl SecondaryWindow {
             (v.outer_rect, v.inner_rect, v.native_pixels_per_point.unwrap_or(i.pixels_per_point), v.maximized, v.fullscreen)
         });
         if maximized == Some(true) || fullscreen == Some(true) {
-            self.settle = false;
+            self.active = false;
             return;
         }
         let (Some(outer), Some(inner)) = (outer, inner) else { return };
@@ -157,27 +174,34 @@ impl SecondaryWindow {
         let outer_px = Rect::from_min_max((outer.min.to_vec2() * ppp).to_pos2(), (outer.max.to_vec2() * ppp).to_pos2());
         let inner_px = inner.size() * ppp;
         let Some(area) = crate::platform::monitors::monitor_at(outer_px.center()) else {
-            self.settle = false;
+            self.active = false;
             return;
         };
         // Its last move not carried out yet: wait.
-        if self.settle_moved_from == Some(outer_px) {
+        if self.moved_from == Some(outer_px) {
             return;
         }
         // Until the frame is known, keep watching: the window looks whole without it.
         let frame_known = (outer_px.size() - inner_px).max_elem() > 0.5;
-        match whole_inside(outer_px, inner_px, area.work) {
-            None => self.settle = !frame_known,
-            Some((pos, shrunk)) => {
-                log::info!("window {:?} kept whole on its monitor: {outer_px:?} -> {pos:?} (inner {shrunk:?}) in {:?}", self.id, area.work);
-                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition((pos.to_vec2() / ppp).to_pos2()));
-                if let Some(size) = shrunk {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size / ppp));
-                }
-                self.settle_moved_from = Some(outer_px);
-                self.settle = !frame_known;
+        if let Some((pos, shrunk)) = whole_inside(outer_px, inner_px, area.work) {
+            log::info!("{what} kept whole on its monitor: {outer_px:?} -> {pos:?} (inner {shrunk:?}) in {:?}", area.work);
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition((pos.to_vec2() / ppp).to_pos2()));
+            if let Some(size) = shrunk {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size / ppp));
             }
+            self.moved_from = Some(outer_px);
         }
+        self.active = !frame_known;
+    }
+}
+
+impl SecondaryWindow {
+    /// In the window's first seconds, once its saved place (if any) is set: see [`Settle`].
+    pub(crate) fn keep_whole_on_screen(&mut self, ctx: &egui::Context) {
+        if self.pending_place.is_some() {
+            return;
+        }
+        self.settle.keep_whole(ctx, &format!("window {:?}", self.id));
     }
 }
 
@@ -249,9 +273,7 @@ impl Windows {
             panicking_passes: 0,
             last: None,
             pending_place: None,
-            settle: true,
-            settle_until: None,
-            settle_moved_from: None,
+            settle: Settle::default(),
         });
         id
     }
