@@ -67,6 +67,20 @@ pub struct SecondaryWindow {
 /// How long a new window watches that it is whole on its monitor, in seconds.
 pub(crate) const SETTLE_SECONDS: f64 = 3.0;
 
+static NATIVE_PLACEMENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tell the app its windows are real native windows whose place the platform reports: the desktop
+/// app says so when eframe makes a window. Only then does a window keep itself whole on its
+/// monitor ([`Settle`]); in a test harness the window's place is made up, and the monitor the
+/// platform would report (the machine running the tests) has nothing to do with it.
+pub fn set_native_placement(native: bool) {
+    NATIVE_PLACEMENT.store(native, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn native_placement() -> bool {
+    NATIVE_PLACEMENT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Where a window goes to be whole inside `work` (all physical pixels): `outer` is its outer
 /// rect, title bar and borders included, and `inner_size` its inside. `None` when it is already
 /// inside; otherwise its new outer corner and, when it had to shrink to fit, its new inner size.
@@ -150,8 +164,32 @@ impl Settle {
         self.active = false;
     }
 
-    /// One pass of the window `ctx` is drawing (`what` names it in the log).
+    /// One pass of the window `ctx` is drawing (`what` names it in the log), for a real native
+    /// window: nothing where the app hasn't said its windows are ([`set_native_placement`]).
     pub(crate) fn keep_whole(&mut self, ctx: &egui::Context, what: &str) {
+        self.keep_whole_using(ctx, what, &crate::platform::monitors::monitor_at);
+    }
+
+    /// [`Settle::keep_whole`] with the monitor under a point given by `monitor_at`.
+    pub(crate) fn keep_whole_using(
+        &mut self,
+        ctx: &egui::Context,
+        what: &str,
+        monitor_at: &dyn Fn(Pos2) -> Option<crate::platform::monitors::MonitorArea>,
+    ) {
+        if !native_placement() {
+            return;
+        }
+        self.keep_whole_on(ctx, what, monitor_at);
+    }
+
+    /// The settle step itself, whether or not the window is native.
+    pub(crate) fn keep_whole_on(
+        &mut self,
+        ctx: &egui::Context,
+        what: &str,
+        monitor_at: &dyn Fn(Pos2) -> Option<crate::platform::monitors::MonitorArea>,
+    ) {
         if !self.active {
             return;
         }
@@ -173,7 +211,7 @@ impl Settle {
         let ppp = finite_positive(Some(ppp)).unwrap_or(1.0);
         let outer_px = Rect::from_min_max((outer.min.to_vec2() * ppp).to_pos2(), (outer.max.to_vec2() * ppp).to_pos2());
         let inner_px = inner.size() * ppp;
-        let Some(area) = crate::platform::monitors::monitor_at(outer_px.center()) else {
+        let Some(area) = monitor_at(outer_px.center()) else {
             self.active = false;
             return;
         };

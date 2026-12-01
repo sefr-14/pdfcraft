@@ -498,3 +498,44 @@ mod w4;
 
 #[path = "a11y_tests.rs"]
 mod a11y;
+
+/// Windows run #60: a test harness's made-up window (1400×930 at 50,40 on a 1920×1080 monitor)
+/// was moved and resized to fit the machine running the tests (a 1024×768 display), as the
+/// settle step looked up the real monitor. A window keeps itself whole only where the app says
+/// its windows are native ([`set_native_placement`], never in a harness); the same window, were
+/// it native on that display, would be moved, so the guard is what keeps it still.
+#[test]
+fn a_harness_window_is_never_moved_to_fit_the_machine_running_the_tests() {
+    let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(|_cc| PdfCraftApp::new());
+    {
+        let vp = h.input_mut().viewports.entry(ViewportId::ROOT).or_default();
+        vp.monitor_size = Some(vec2(1920.0, 1080.0));
+        vp.inner_rect = Some(Rect::from_min_size(Pos2::new(50.0, 70.0), vec2(1400.0, 900.0)));
+        vp.outer_rect = Some(Rect::from_min_size(Pos2::new(50.0, 40.0), vec2(1400.0, 930.0)));
+    }
+    let placed = |h: &Harness<'static, PdfCraftApp>| {
+        h.output()
+            .viewport_output
+            .get(&ViewportId::ROOT)
+            .is_some_and(|o| o.commands.iter().any(|c| matches!(c, egui::ViewportCommand::OuterPosition(_) | egui::ViewportCommand::InnerSize(_))))
+    };
+    for _ in 0..8 {
+        h.run_steps(1);
+        assert!(!placed(&h), "the harness window was moved or resized");
+    }
+    let runner = crate::platform::monitors::MonitorArea {
+        bounds: Rect::from_min_size(Pos2::ZERO, vec2(1024.0, 768.0)),
+        work: Rect::from_min_size(Pos2::ZERO, vec2(1024.0, 728.0)),
+        work_known: true,
+    };
+    let ctx = h.ctx.clone();
+    // The app's settle step, given that display: still nothing, the window not being native.
+    let mut settle = Settle::default();
+    settle.keep_whole_using(&ctx, "the harness window", &|_| Some(runner));
+    h.run_steps(1);
+    assert!(!placed(&h), "the harness window was moved to fit the 1024×768 display");
+    // The step itself, as for a native window on that display: it would move it.
+    settle.keep_whole_on(&ctx, "a native window on that display", &|_| Some(runner));
+    h.run_steps(1);
+    assert!(placed(&h), "were it native on the 1024×768 display, it would be moved");
+}

@@ -388,6 +388,9 @@ impl eframe::ViewportHooks for WindowHooks {
         let tracking =
             matches!(window.window_handle().map(|h| h.as_raw()), Ok(RawWindowHandle::Win32(_) | RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)));
         pdfcraft_ui_egui::multi_window::set_drag_tracking(tracking);
+        // A real native window: its place is the platform's, so windows keep themselves whole
+        // on their monitor (TAB.WINDOW.1).
+        pdfcraft_ui_egui::multi_window::set_native_placement(true);
     }
 
     /// eframe calls the app's own raw-input hook for the first window only (TAB.WINDOW.1 W2d).
