@@ -2,6 +2,7 @@
 //! menu's moves.
 
 use egui::{Rect, pos2, vec2};
+use egui_kittest::kittest::Queryable;
 
 use super::*;
 use crate::multi_window::WindowFrame;
@@ -210,7 +211,14 @@ fn how_each_drag_out_of_a_window_ended_is_kept_and_reported() {
     app.keep_one_window = true;
     assert!(!drag(app, 1, from_first(300.0, 1000.0), false));
     assert!(!drag(app, 1, from_first(300.0, 1000.0), true));
-    assert_eq!(&app.drag_events()[2..], ["left its window", "ended: moving tabs between windows became unavailable"]);
+    assert_eq!(
+        &app.drag_events()[2..],
+        [
+            "left its window",
+            "ended: moving tabs between windows became unavailable",
+            "released outside its window while moving tabs between windows is unavailable"
+        ]
+    );
     app.keep_one_window = false;
     // A drag that no pass continues.
     assert!(drag(app, 1, from_first(300.0, 1000.0), false));
@@ -237,4 +245,67 @@ fn a_tab_let_go_with_its_windows_position_unknown_says_so() {
     assert!(!drag(app, 1, from_first(300.0, 1000.0), true));
     assert_eq!(app.drag_events(), ["released: the window's own position is not known"]);
     assert_eq!(app.window_count(), 2);
+}
+
+/// A tab drag in the real strip: press on tab `name`'s centre, move in steps to `to`, and let go
+/// when `release`.
+fn strip_drag(h: &mut Harness<'static, PdfCraftApp>, name: &str, to: egui::Pos2, release: bool) {
+    let from = h.get_by_role_and_label(egui::accesskit::Role::Tab, name).rect().center();
+    h.event(egui::Event::PointerMoved(from));
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(1);
+    for k in 1..=6 {
+        h.event(egui::Event::PointerMoved(from.lerp(to, k as f32 / 6.0)));
+        h.run_steps(1);
+    }
+    if release {
+        h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.run_steps(2);
+    }
+}
+
+/// Diagnostics (Windows run #59): each window counts the presses and releases its passes saw and
+/// the passes its strip had a tab dragged, so a drag that does nothing says whether the window
+/// saw the button at all; `ui.windows` reports them per window with whether a drag can leave.
+#[test]
+fn each_window_counts_the_presses_releases_and_tab_drags_it_saw() {
+    let mut h = app_with_tabs();
+    let before = h.state().win.input_trace;
+    let to = h.get_by_role_and_label(egui::accesskit::Role::Tab, "c.pdf").rect().right_center() + egui::vec2(20.0, 0.0);
+    strip_drag(&mut h, "a.pdf", to, true);
+    let after = h.state().win.input_trace;
+    assert_eq!(after.presses, before.presses + 1);
+    assert_eq!(after.releases, before.releases + 1);
+    assert!(after.tab_drag_passes > before.tab_drag_passes, "{after:?}");
+    assert!(!after.down);
+    let w = crate::control::Host::windows(h.state());
+    assert_eq!(w["windows"][0]["input"]["presses"], after.presses);
+    assert_eq!(w["windows"][0]["input"]["cancelled_drag"], false);
+    assert_eq!(w["cross_drag_available"], true);
+}
+
+/// A drag the window drops because an earlier cancel still holds (that drag's release never
+/// seen there: a new press arrives while the window still has the button down) says so, once,
+/// instead of doing nothing silently. (An Escape doesn't leave one: egui ends its own drag on
+/// Escape, which the strip takes as the drag's end, so only the window losing the keyboard or a
+/// dialog can.)
+#[test]
+fn a_drag_an_earlier_cancel_still_holds_says_so_once() {
+    let mut h = app_with_tabs();
+    let to = h.get_by_role_and_label(egui::accesskit::Role::Tab, "c.pdf").rect().right_center() + egui::vec2(20.0, 0.0);
+    strip_drag(&mut h, "a.pdf", to, false);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(!h.state().win.cancelled_drag, "egui ends the drag on Escape: nothing is left held");
+    strip_drag(&mut h, "a.pdf", to, false);
+    h.input_mut().focused = false;
+    h.run_steps(1);
+    h.input_mut().focused = true;
+    h.run_steps(1);
+    assert!(h.state().win.cancelled_drag, "losing the keyboard cancels while the button is held");
+    assert!(!h.state().drag_events().iter().any(|e| e.starts_with("ignored")), "not within that drag: {:?}", h.state().drag_events());
+    // No release reaches this window; the next press starts a new drag, which the cancel holds.
+    strip_drag(&mut h, "a.pdf", to, false);
+    let held: Vec<_> = h.state().drag_events().iter().filter(|e| e.starts_with("ignored")).collect();
+    assert_eq!(held, [&"ignored: an earlier cancel holds until the button is seen let go"], "said once: {:?}", h.state().drag_events());
 }

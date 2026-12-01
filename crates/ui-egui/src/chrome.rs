@@ -374,6 +374,7 @@ fn tab_menu(app: &PdfCraftApp, ui: &mut egui::Ui, index: usize, action: &mut Opt
 /// pointer's x while the tab moves along the strip, for scrolling at the strip's edges.
 fn tab_drag(app: &mut PdfCraftApp, ui: &egui::Ui, slots: &[(usize, Rect)], dragged: Option<(usize, bool)>, place: Place, busy: bool) -> Option<f32> {
     let (from, released) = dragged?;
+    app.win.input_trace.tab_drag_passes = app.win.input_trace.tab_drag_passes.saturating_add(1);
     let view = app.win.views.get(from).map(|v| crate::canvas::ViewKey(v.view_key()))?;
     // Escape, a dialog opening or the window losing the keyboard cancels the drag (TAB.WINDOW.1
     // W3): nothing moves, until the button is let go. Escape is read from the raw input, as the
@@ -381,7 +382,13 @@ fn tab_drag(app: &mut PdfCraftApp, ui: &egui::Ui, slots: &[(usize, Rect)], dragg
     let escape = ui.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })));
     let lost = app.modal_open() || !ui.input(|i| i.focused);
     if app.win.cancelled_drag || escape || lost {
+        // A new press held by an earlier drag's cancel: that cancel holds until this window sees
+        // the button let go.
+        if app.win.cancelled_drag && app.win.input_trace.presses > app.win.input_trace.cancelled_at {
+            app.note_drag("ignored: an earlier cancel holds until the button is seen let go");
+        }
         if !app.win.cancelled_drag {
+            app.win.input_trace.cancelled_at = app.win.input_trace.presses;
             app.note_drag(if escape {
                 "cancelled: Escape"
             } else if app.modal_open() {

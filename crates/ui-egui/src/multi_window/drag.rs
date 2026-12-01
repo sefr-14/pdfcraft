@@ -31,6 +31,21 @@ use egui::{Pos2, Rect, Vec2};
 /// How many of the latest drag events [`super::Windows::drag_events`] keeps.
 pub(crate) const DRAG_EVENTS: usize = 16;
 
+/// What a window's passes saw of the primary button and of its tab drags, counted from its start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InputTrace {
+    /// Passes in which the primary button went down in this window.
+    pub presses: u32,
+    /// Passes in which it was let go in this window.
+    pub releases: u32,
+    /// Whether this window's input says the button is down, at its last pass.
+    pub down: bool,
+    /// Passes in which this window's tab strip had a tab being dragged.
+    pub tab_drag_passes: u32,
+    /// `presses` when this window's current cancel began: a later press is a new drag.
+    pub cancelled_at: u32,
+}
+
 use super::WindowKey;
 use crate::PdfCraftApp;
 
@@ -179,6 +194,11 @@ impl PdfCraftApp {
         self.win.frame.inner = inner;
         self.win.frame.outer = outer;
         self.win.frame.ppp = ppp;
+        let (pressed, released, down) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.primary_down()));
+        let trace = &mut self.win.input_trace;
+        trace.presses = trace.presses.saturating_add(u32::from(pressed));
+        trace.releases = trace.releases.saturating_add(u32::from(released));
+        trace.down = down;
         // A cancelled drag is over once the button is up; while it is held, the window losing
         // the keyboard or a dialog opening cancels whatever it drags.
         if !ctx.input(|i| i.pointer.primary_down() || i.pointer.primary_released()) {
@@ -189,6 +209,9 @@ impl PdfCraftApp {
             // Said once, for a tab being dragged (the strip's drag has taken hold of it).
             if !self.win.cancelled_drag && self.win.drag_grab.is_some() {
                 self.note_drag(if self.modal_open() { "cancelled: a dialog opened" } else { "cancelled: its window lost the keyboard" });
+            }
+            if !self.win.cancelled_drag {
+                self.win.input_trace.cancelled_at = self.win.input_trace.presses;
             }
             self.win.cancelled_drag = true;
         }
@@ -210,6 +233,8 @@ impl PdfCraftApp {
         if !self.cross_drag_available() {
             if self.windows.drag.is_some() {
                 self.note_drag("ended: moving tabs between windows became unavailable");
+            } else if released && !self.win.frame.inner.is_some_and(|r| Rect::from_min_size(Pos2::ZERO, r.size()).contains(pos)) {
+                self.note_drag("released outside its window while moving tabs between windows is unavailable");
             }
             self.end_cross_drag(ctx);
             return false;
@@ -301,8 +326,12 @@ impl PdfCraftApp {
     /// Record how a drag of a tab out of its window went (`event`), in the log and for the control
     /// channel's `ui.windows`, keeping the latest [`DRAG_EVENTS`].
     pub(crate) fn note_drag(&mut self, event: &'static str) {
-        log::info!("tab drag between windows: {event}");
         let events = &mut self.windows.drag_events;
+        // The same thing again (a drag held over the same refusal) is said once.
+        if events.last() == Some(&event) && !event.starts_with("left") && !event.starts_with("released") {
+            return;
+        }
+        log::info!("tab drag between windows: {event}");
         if events.len() >= DRAG_EVENTS {
             events.remove(0);
         }

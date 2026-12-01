@@ -74,6 +74,7 @@ impl Host for crate::PdfCraftApp {
             "one_window_enforced_by": self.windows.assistive.then_some("assistive_technology"),
             // How the latest drags of a tab out of its window ended, oldest first.
             "drag_events": self.windows.drag_events,
+            "cross_drag_available": self.cross_drag_available(),
         })
     }
 
@@ -325,6 +326,14 @@ impl crate::PdfCraftApp {
                     "zoom_percent": active.map(|v| (v.zoom * 100.0).round()),
                     "rotation": active.map(|v| v.rotation),
                     "dialog": dialog && *key == at,
+                    // What its passes saw of the button and its tab drags (W3 diagnostics).
+                    "input": {
+                        "presses": ui.input_trace.presses,
+                        "releases": ui.input_trace.releases,
+                        "button_down": ui.input_trace.down,
+                        "tab_drag_passes": ui.input_trace.tab_drag_passes,
+                        "cancelled_drag": ui.cancelled_drag,
+                    },
                     "screenshot": if n == 0 { "native" } else { "engine-render" },
                 })
             })

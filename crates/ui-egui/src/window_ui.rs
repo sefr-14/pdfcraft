@@ -97,6 +97,9 @@ pub struct WindowUi {
     pub(crate) drag_pos: Option<egui::Pos2>,
     /// Where this window's tab drag took hold of the tab.
     pub(crate) drag_grab: Option<egui::Pos2>,
+    /// What this window's passes saw of the pointer and its tab drags (for `ui.windows`: a tab
+    /// drag that does nothing says whether the window saw the button at all).
+    pub(crate) input_trace: crate::multi_window::InputTrace,
     /// The web page's title last set: the window title, but always with the file's name.
     pub page_title: String,
 }
@@ -147,6 +150,7 @@ impl WindowUi {
             cancelled_drag: false,
             drag_pos: None,
             drag_grab: None,
+            input_trace: Default::default(),
             page_title: String::new(),
         }
     }

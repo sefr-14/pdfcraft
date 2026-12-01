@@ -432,6 +432,7 @@ pub type WindowKey = Option<WindowId>;
 
 pub(crate) mod drag;
 mod restore;
+pub use drag::InputTrace;
 pub use drag::set_tracking as set_drag_tracking;
 pub(crate) use drag::{CrossDrag, WindowFrame, marker_x};
 pub(crate) use restore::Restore;
