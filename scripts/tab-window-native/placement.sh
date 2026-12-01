@@ -7,6 +7,7 @@
 #  detach_low:    a tab let go on the desktop near the screen's bottom
 #  restore_off:   a window saved off every screen comes back (beside the first) whole
 #  restore_max:   a window saved maximized comes back maximized
+#  restore_first: the first window saved hanging past the bottom comes back whole
 # Usage: placement.sh <wgpu|gl> <out dir>. Prints PASS/FAIL/INFO lines.
 set -u
 R=$1; OUT=$2; HERE=$(cd "$(dirname "$0")" && pwd)
@@ -99,6 +100,17 @@ W1=$(xwin "c.pdf"); [ -z "$W1" ] && W1=$(xwin "a.pdf")
 W2=$(others "$W1")
 max=$( [ -n "$W2" ] && xprop -id "$W2" _NET_WM_STATE | grep -c MAXIMIZED_VERT)
 check restore_max "[ '$n' = 2 ] && [ -n '$W2' ] && [ '$max' = 1 ] && inside '$W2'" "saved maximized: windows=$n maximized=$max; $( [ -n "$W2" ] && where "$W2")"
+quit
+# --- the first window, saved hanging past the bottom of the screen
+start f1 "$OUT/a.pdf"
+ui set key=reopen_last_session value=true >/dev/null 2>&1
+W1=$(xwin "a.pdf"); xdotool windowsize "$W1" 1440 900; xdotool windowmove "$W1" 200 400; sleep 1.5
+echo "INFO first window before quitting: $(where "$W1")"
+quit
+start f2
+sleep 3
+W1=$(xwin "a.pdf")
+check restore_first "[ -n '$W1' ] && inside '$W1'" "the first window after a restart: $( [ -n "$W1" ] && where "$W1")"
 quit
 kill $WM $XV 2>/dev/null; wait 2>/dev/null
 grep -h "panicked" "$OUT"/app-*.log | head -3
