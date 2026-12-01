@@ -60,6 +60,36 @@ pub struct SecondaryWindow {
     /// A restored window's saved place (W4), set from its own first passes: see
     /// [`SecondaryWindow::place_on_screen`].
     pub(crate) pending_place: Option<PendingPlace>,
+    /// Still watching, in its first seconds, that the window is whole on its monitor once the
+    /// system says how large its title bar and borders are ([`SecondaryWindow::keep_whole_on_screen`]).
+    pub(crate) settle: bool,
+    /// Until when (egui time) it watches: set at its first pass.
+    pub(crate) settle_until: Option<f64>,
+    /// The outer rect (physical pixels) it was last moved from: not moved again until the system
+    /// has carried that out.
+    pub(crate) settle_moved_from: Option<Rect>,
+}
+
+/// How long a new window watches that it is whole on its monitor, in seconds.
+pub(crate) const SETTLE_SECONDS: f64 = 3.0;
+
+/// Where a window goes to be whole inside `work` (all physical pixels): `outer` is its outer
+/// rect, title bar and borders included, and `inner_size` its inside. `None` when it is already
+/// inside; otherwise its new outer corner and, when it had to shrink to fit, its new inner size.
+pub(crate) fn whole_inside(outer: Rect, inner_size: Vec2, work: Rect) -> Option<(Pos2, Option<Vec2>)> {
+    let ok = |r: Rect| r.min.is_finite() && r.max.is_finite() && r.width() > 0.0 && r.height() > 0.0;
+    if !ok(outer) || !ok(work) || !(inner_size.x.is_finite() && inner_size.y.is_finite()) {
+        return None;
+    }
+    // Half a pixel of slack: positions round.
+    if work.expand(0.5).contains_rect(outer) {
+        return None;
+    }
+    let frame = (outer.size() - inner_size).max(Vec2::ZERO);
+    let size = outer.size().min(work.size());
+    let shrunk = (size != outer.size()).then(|| (size - frame).max(Vec2::splat(1.0)));
+    let pos = Pos2::new(outer.min.x.clamp(work.min.x, work.max.x - size.x), outer.min.y.clamp(work.min.y, work.max.y - size.y));
+    Some((pos, shrunk))
 }
 
 /// A saved place still to be set on a restored window, in physical pixels, and the window's
@@ -95,6 +125,59 @@ impl SecondaryWindow {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         }
         self.pending_place = Some(PendingPlace { place: p, set_at: Some(ppp), tries: pending.tries + 1 });
+    }
+}
+
+impl SecondaryWindow {
+    /// In a new window's first [`SETTLE_SECONDS`], once its saved place (if any) is set: when the
+    /// system reports its title bar and borders, keep the whole window inside its monitor's
+    /// usable area, moving it (and shrinking it only if it can't fit) once. Where it was placed
+    /// before the frame was known (X11 reports it after the window shows), this is what keeps the
+    /// title bar and borders on screen. Maximized and full-screen windows are the system's to fit.
+    pub(crate) fn keep_whole_on_screen(&mut self, ctx: &egui::Context) {
+        if !self.settle || self.pending_place.is_some() {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let until = *self.settle_until.get_or_insert(now + SETTLE_SECONDS);
+        if now > until {
+            self.settle = false;
+            return;
+        }
+        let (outer, inner, ppp, maximized, fullscreen) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.outer_rect, v.inner_rect, v.native_pixels_per_point.unwrap_or(i.pixels_per_point), v.maximized, v.fullscreen)
+        });
+        if maximized == Some(true) || fullscreen == Some(true) {
+            self.settle = false;
+            return;
+        }
+        let (Some(outer), Some(inner)) = (outer, inner) else { return };
+        let ppp = finite_positive(Some(ppp)).unwrap_or(1.0);
+        let outer_px = Rect::from_min_max((outer.min.to_vec2() * ppp).to_pos2(), (outer.max.to_vec2() * ppp).to_pos2());
+        let inner_px = inner.size() * ppp;
+        let Some(area) = crate::platform::monitors::monitor_at(outer_px.center()) else {
+            self.settle = false;
+            return;
+        };
+        // Its last move not carried out yet: wait.
+        if self.settle_moved_from == Some(outer_px) {
+            return;
+        }
+        // Until the frame is known, keep watching: the window looks whole without it.
+        let frame_known = (outer_px.size() - inner_px).max_elem() > 0.5;
+        match whole_inside(outer_px, inner_px, area.work) {
+            None => self.settle = !frame_known,
+            Some((pos, shrunk)) => {
+                log::info!("window {:?} kept whole on its monitor: {outer_px:?} -> {pos:?} (inner {shrunk:?}) in {:?}", self.id, area.work);
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition((pos.to_vec2() / ppp).to_pos2()));
+                if let Some(size) = shrunk {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size / ppp));
+                }
+                self.settle_moved_from = Some(outer_px);
+                self.settle = !frame_known;
+            }
+        }
     }
 }
 
@@ -158,7 +241,18 @@ impl Windows {
     pub fn add(&mut self, ui: WindowUi, geometry: Geometry, came_from: Option<Origin>) -> WindowId {
         self.next = self.next.saturating_add(1);
         let id = WindowId(self.next);
-        self.others.push(SecondaryWindow { id, ui, geometry, came_from, panicking_passes: 0, last: None, pending_place: None });
+        self.others.push(SecondaryWindow {
+            id,
+            ui,
+            geometry,
+            came_from,
+            panicking_passes: 0,
+            last: None,
+            pending_place: None,
+            settle: true,
+            settle_until: None,
+            settle_moved_from: None,
+        });
         id
     }
 }
@@ -521,6 +615,7 @@ impl PdfCraftApp {
                 if let Some(w) = self.windows.others.get_mut(i) {
                     w.last = placement.or(w.last);
                     w.place_on_screen(ui.ctx());
+                    w.keep_whole_on_screen(ui.ctx());
                 }
                 if focused {
                     self.note_focus(Some(id));

@@ -113,6 +113,37 @@ fn the_whole_window_title_bar_and_borders_included_stays_in_the_usable_area() {
     }
 }
 
+/// Once a window's frame is known, a window past its monitor's usable area moves (and shrinks
+/// only if it must) to be whole inside it: the cases seen on X11 (restored 25 px past the bottom
+/// and 2 px past the right, the frame unknown when it was placed) and on Windows (31 px).
+#[test]
+fn a_window_past_the_usable_area_is_moved_whole_inside_it() {
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0));
+    // X11: frame 480,80 1442x1025 (inside 1440x1000).
+    let outer = Rect::from_min_size(Pos2::new(480.0, 80.0), vec2(1442.0, 1025.0));
+    assert_eq!(whole_inside(outer, vec2(1440.0, 1000.0), screen), Some((Pos2::new(478.0, 55.0), None)));
+    // Windows: 162,112 1456x959 on a 1920x1032 work area.
+    let work = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1032.0));
+    let outer = Rect::from_min_size(Pos2::new(162.0, 112.0), vec2(1456.0, 959.0));
+    let (pos, shrunk) = whole_inside(outer, vec2(1440.0, 920.0), work).expect("moved");
+    assert_eq!(shrunk, None, "it fits, so it keeps its size");
+    assert!(work.contains_rect(Rect::from_min_size(pos, outer.size())), "{pos:?}");
+    // Whole already (to the half pixel): left alone.
+    assert_eq!(whole_inside(Rect::from_min_size(Pos2::new(0.0, 0.0), vec2(1920.0, 1032.4)), vec2(1904.0, 993.0), work), None);
+    // Larger than the area: shrunk to fit, frame kept, at its corner.
+    let big = Rect::from_min_size(Pos2::new(-30.0, -20.0), vec2(2000.0, 1100.0));
+    let (pos, shrunk) = whole_inside(big, vec2(1984.0, 1061.0), work).expect("moved");
+    assert_eq!(pos, Pos2::ZERO);
+    assert_eq!(shrunk, Some(vec2(1920.0 - 16.0, 1032.0 - 39.0)));
+    // Left and above: back in at the corner.
+    let (pos, _) = whole_inside(Rect::from_min_size(Pos2::new(-50.0, -10.0), vec2(800.0, 600.0)), vec2(784.0, 561.0), work).unwrap();
+    assert_eq!(pos, Pos2::ZERO);
+    // Nothing that isn't a number moves a window.
+    assert_eq!(whole_inside(Rect::from_min_size(Pos2::new(f32::NAN, 0.0), vec2(10.0, 10.0)), vec2(5.0, 5.0), work), None);
+    assert_eq!(whole_inside(outer, vec2(f32::INFINITY, 1.0), work), None);
+    assert_eq!(whole_inside(outer, vec2(1440.0, 920.0), Rect::NOTHING), None);
+}
+
 #[test]
 fn a_new_window_sits_32_pixels_from_its_source() {
     let source = Rect::from_min_size(Pos2::new(100.0, 80.0), vec2(800.0, 600.0));
