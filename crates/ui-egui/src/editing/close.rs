@@ -12,9 +12,6 @@ pub enum CloseRequest {
     Quit,
     /// File ▸ Close all: like Quit, but the application stays open.
     All,
-    /// This fork (TAB.WINDOW.1 W2c): Close Window. Each document only this window shows asks,
-    /// then the window closes (the first window hands its place to another, H1).
-    Window(crate::multi_window::WindowKey),
 }
 
 impl PdfCraftApp {
@@ -54,26 +51,16 @@ impl PdfCraftApp {
     /// File ▸ Close all: clean documents close at once; each one with unsaved changes asks.
     /// While a document is under OCR review, nothing closes: the review comes forward first.
     pub fn close_all(&mut self) {
-        // Every window's tabs (TAB.WINDOW.1): run between passes, where each window can be reached.
-        if self.drawing_other_window() {
-            self.request_window_op(crate::multi_window::WindowOp::Run("file.close_all"));
-            return;
-        }
         if self.hold_for_any_ocr_review() {
             return;
         }
-        let keys: Vec<crate::multi_window::WindowKey> = self.window_uis().iter().map(|(key, _)| *key).collect();
-        for key in keys {
-            self.with_window(key, |app| {
-                for i in (0..app.win.views.len()).rev() {
-                    if !app.has_unsaved_work(i) {
-                        app.close_tab(i);
-                    }
-                }
-            });
+        for i in (0..self.win.views.len()).rev() {
+            if !self.has_unsaved_work(i) {
+                self.close_tab(i);
+            }
         }
-        if let Some(key) = self.first_dirty_window() {
-            self.ask_in_window(CloseRequest::All, key);
+        if self.first_dirty().is_some() {
+            self.close_request = Some(CloseRequest::All);
         }
     }
 
@@ -95,39 +82,13 @@ impl PdfCraftApp {
     /// Close all and Quit close every document, so a document under OCR review holds them too
     /// ([`Self::hold_close_for_ocr_review`]), even when it has no unsaved changes. Whether they
     /// were held.
-    ///
-    /// The document may be in any window (TAB.WINDOW.1): that window holds it, and the review
-    /// comes forward in the first window, which shows it.
     fn hold_for_any_ocr_review(&mut self) -> bool {
-        let Some((key, index)) = self.ocr_review_window() else { return false };
-        self.hold_ocr_review_in(key, index)
+        self.ocr_review_index().is_some_and(|i| self.hold_close_for_ocr_review(i))
     }
 
-    /// Close Window: a document under OCR review that only window `key` shows holds the window's
-    /// close; one another window still shows stays open there, so it doesn't. Whether it was held.
-    pub(crate) fn hold_window_close_for_ocr_review(&mut self, key: crate::multi_window::WindowKey) -> bool {
-        let held = self
-            .with_window(key, |app| app.win.views.iter().position(|v| app.ocr_verify.holds_reading_of(v.id) && !app.viewed_in_other_window(v.id)));
-        match held.flatten() {
-            Some(index) => self.hold_ocr_review_in(key, index),
-            None => false,
-        }
-    }
-
-    /// Hold a close for the review of tab `index` of window `key`.
-    fn hold_ocr_review_in(&mut self, key: crate::multi_window::WindowKey, index: usize) -> bool {
-        if key == self.current_window() {
-            return self.hold_close_for_ocr_review(index);
-        }
-        let held = self.with_window(key, |app| app.hold_close_for_ocr_review(index)) == Some(true);
-        // The review screen is the first window's.
-        self.focus_window(None);
-        held
-    }
-
-    /// The window and tab of the document under OCR review, if a window shows it.
-    fn ocr_review_window(&self) -> Option<(crate::multi_window::WindowKey, usize)> {
-        self.window_uis().into_iter().find_map(|(key, ui)| ui.views.iter().position(|v| self.ocr_verify.holds_reading_of(v.id)).map(|i| (key, i)))
+    /// The tab of the document whose OCR review is still open, if any.
+    fn ocr_review_index(&self) -> Option<usize> {
+        self.win.views.iter().position(|v| self.ocr_verify.holds_reading_of(v.id))
     }
 
     /// File ▸ Revert (after the confirmation).
@@ -180,22 +141,9 @@ impl PdfCraftApp {
             CloseRequest::Quit | CloseRequest::All => match self.first_dirty() {
                 Some(i) => i,
                 None => {
-                    // The next document to ask about is in another window: ask there.
-                    if let Some(key) = self.first_dirty_window() {
-                        self.ask_in_window(req, key);
-                    } else if req == CloseRequest::Quit {
+                    if req == CloseRequest::Quit {
                         self.quit(ctx);
                     }
-                    return;
-                }
-            },
-            CloseRequest::Window(key) => match self.first_at_risk() {
-                Some(i) if choice.is_some() => i,
-                // Cancelled: the window stays as it is.
-                _ if choice.is_none() => return,
-                // Nothing left to ask about: the window closes.
-                _ => {
-                    self.request_window_op(crate::multi_window::WindowOp::Close(key));
                     return;
                 }
             },
@@ -243,29 +191,17 @@ impl PdfCraftApp {
             return;
         }
         match (req, self.win.views.get(index).map(|v| v.id)) {
-            (CloseRequest::Quit | CloseRequest::All | CloseRequest::Window(_), Some(id)) => self.close_document(id),
+            (CloseRequest::Quit | CloseRequest::All, Some(id)) => self.close_document(id),
             _ => self.close_tab(index),
-        }
-        // Close Window: the next document only this window shows asks, or the window closes.
-        if let CloseRequest::Window(key) = req {
-            if self.close_request.is_none() {
-                if self.first_at_risk().is_some() {
-                    self.save_prompt_seen = false;
-                    self.close_request = Some(req);
-                } else {
-                    self.request_window_op(crate::multi_window::WindowOp::Close(key));
-                }
-            }
-            return;
         }
         // A newer prompt wins: the user may have started another close while a save was pending,
         // and seen its question, which keeps counting as seen.
         if whole && self.close_request.is_none() {
-            match self.first_dirty_window() {
-                Some(key) => {
-                    // A question about the next document is a new one, in its own window.
+            match self.first_dirty() {
+                Some(_) => {
+                    // A question about the next document is a new one.
                     self.save_prompt_seen = false;
-                    self.ask_in_window(req, key);
+                    self.close_request = Some(req);
                 }
                 None if req == CloseRequest::Quit => self.quit(ctx),
                 None => {}
@@ -277,19 +213,11 @@ impl PdfCraftApp {
     /// Returns false while the existing save/discard/cancel prompt needs a decision, or while an
     /// OCR review is still to be accepted or rejected.
     pub(crate) fn request_quit(&mut self, ctx: &egui::Context) -> bool {
-        // Quitting from another window: every tab joins the main window first, which then asks
-        // about unsaved work as it always has, so no window's documents are left out.
-        if self.drawing_other_window() {
-            self.request_window_op(crate::multi_window::WindowOp::Quit);
-            return false;
-        }
         if self.hold_for_any_ocr_review() {
             ctx.request_repaint();
             false
-        } else if let Some(key) = self.first_dirty_window() {
-            // The question shows in the window holding the document (T-3); every window and tab
-            // stays as it is until it is answered, and a Cancel leaves them so.
-            self.ask_in_window(CloseRequest::Quit, key);
+        } else if self.first_dirty().is_some() {
+            self.close_request = Some(CloseRequest::Quit);
             ctx.request_repaint();
             false
         } else {
@@ -303,8 +231,7 @@ impl PdfCraftApp {
         self.allow_quit = true;
         // An update that waited for this quit installs once the window has closed (UPD.1).
         self.hand_off_update();
-        // The main window's close ends the app, whichever window asked.
-        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     /// Publish whether leaving would lose work, for the browser's reload warning (#812): a
@@ -318,7 +245,7 @@ impl PdfCraftApp {
     /// accepted or rejected. The browser's reload warning and the embedding page (`host_dirty`)
     /// both hear this.
     pub(crate) fn work_at_risk(&self) -> bool {
-        self.first_dirty().is_some() || self.ocr_review_window().is_some()
+        self.first_dirty().is_some() || self.ocr_review_index().is_some()
     }
 
     /// Intercept window close while documents have unsaved changes or an OCR review is open.
@@ -344,21 +271,12 @@ impl PdfCraftApp {
         if !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
-        // With other windows open, closing the first one closes that window only: its documents
-        // ask, then another window takes its place (TAB.WINDOW.1 H1). The app keeps running.
-        if !self.allow_quit && !self.windows.others.is_empty() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.request_window_op(crate::multi_window::WindowOp::Close(None));
-            return;
-        }
         if !self.allow_quit && self.hold_for_any_ocr_review() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        } else if !self.allow_quit
-            && let Some(key) = self.first_dirty_window()
-        {
+        } else if !self.allow_quit && self.first_dirty().is_some() {
             // `first_dirty` counts text typed into a field as an unsaved change.
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.ask_in_window(CloseRequest::Quit, key);
+            self.close_request = Some(CloseRequest::Quit);
         } else {
             // A clean quit: nothing is left to recover.
             self.shutdown_recovery();

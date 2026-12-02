@@ -81,8 +81,6 @@ pub fn tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             let full = ui.max_rect();
             app.win.panes.main_strip = Some(full);
-            // A tab dragged in from another window drops anywhere on this bar (W3).
-            app.win.frame.strip = Some(full);
             let drag = ui.interact(full, ui.scope_id().with("titledrag"), Sense::click_and_drag());
             if drag.drag_started() {
                 window_controls::desktop_grab(ui.ctx(), egui::ViewportCommand::StartDrag);
@@ -232,17 +230,6 @@ pub fn tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                                 }
                             }
                             drag_x = tab_drag(app, ui, &slots, dragged, Place::Main, close.is_some() || action.is_some(), mirrored);
-                            // For tabs dragged in from other windows (TAB.WINDOW.1 W3): where these
-                            // tabs are, and the marker where one would land.
-                            app.win.frame.slots = slots.clone();
-                            if let Some(at) = app.cross_drag_marker()
-                                && let Some(x) = crate::multi_window::marker_x(&slots, at, ui.spacing().item_spacing.x)
-                            {
-                                let span = slots.first().map_or(ui.max_rect().y_range(), |(_, r)| r.y_range());
-                                let clip = ui.clip_rect();
-                                let x = x.clamp(clip.left() + 1.0, (clip.right() - 1.0).max(clip.left() + 1.0));
-                                ui.painter().vline(x, span.shrink(4.0), Stroke::new(2.0, t.accent));
-                            }
                             if let Some(i) = close
                                 && let Some(view) = app.win.views.get(i)
                             {
@@ -399,24 +386,6 @@ fn tab_menu(app: &PdfCraftApp, ui: &mut egui::Ui, index: usize, action: &mut Opt
         *action = Some(Action::Duplicate(tab));
         ui.close();
     }
-    // This fork (TAB.WINDOW.1): several windows, while the preference allows them.
-    if app.windows_unavailable().is_none() {
-        if ui.add_enabled(app.move_unavailable(index, None).is_none(), egui::Button::new(tl!("Move to New Window"))).clicked() {
-            *action = Some(Action::MoveToNewWindow(tab));
-            ui.close();
-        }
-        let names = app.window_names();
-        if names.len() > 1 {
-            ui.menu_button(tl!("Move to Window"), |ui| {
-                for (n, (key, name)) in names.iter().enumerate() {
-                    if ui.add_enabled(app.move_unavailable(index, Some(*key)).is_none(), egui::Button::new(name)).clicked() {
-                        *action = Some(Action::MoveToWindow { tab, window: n });
-                        ui.close();
-                    }
-                }
-            });
-        }
-    }
     ui.separator();
     // How the views are arranged (OV7.2); the one shown is greyed out.
     for (mode, label) in [(crate::ViewLayout::Tabs, tl!("Tab View")), (crate::ViewLayout::Tiles, tl!("Tile View"))] {
@@ -473,51 +442,7 @@ fn tab_drag(
     mirrored: bool,
 ) -> Option<f32> {
     let (from, released) = dragged?;
-    app.win.input_trace.tab_drag_passes = app.win.input_trace.tab_drag_passes.saturating_add(1);
-    let view = app.win.views.get(from).map(|v| crate::canvas::ViewKey(v.view_key()))?;
-    // Escape, a dialog opening or the window losing the keyboard cancels the drag (TAB.WINDOW.1
-    // W3): nothing moves, until the button is let go. Escape is read from the raw input, as the
-    // window's own keys may have used it already this pass.
-    let escape = ui.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })));
-    let lost = app.modal_open() || !ui.input(|i| i.focused);
-    if app.win.cancelled_drag || escape || lost {
-        // A new press held by an earlier drag's cancel: that cancel holds until this window sees
-        // the button let go.
-        if app.win.cancelled_drag && app.win.input_trace.presses > app.win.input_trace.cancelled_at {
-            app.note_drag("ignored: an earlier cancel holds until the button is seen let go");
-        }
-        if !app.win.cancelled_drag {
-            app.win.input_trace.cancelled_at = app.win.input_trace.presses;
-            app.note_drag(if escape {
-                "cancelled: Escape"
-            } else if app.modal_open() {
-                "cancelled: a dialog opened"
-            } else {
-                "cancelled: its window lost the keyboard"
-            });
-        }
-        app.win.cancelled_drag = !released;
-        app.win.panes.drop_hint = None;
-        app.end_cross_drag(ui.ctx());
-        return None;
-    }
-    // Let go outside the window, X11 reports the pointer leaving in the same input as the
-    // release: the drop is where the pointer was last seen during the drag.
-    let pos = match ui.ctx().pointer_latest_pos() {
-        Some(pos) => {
-            app.win.drag_pos = Some(pos);
-            pos
-        }
-        None => app.win.drag_pos?,
-    };
-    // Where the tab was taken hold of: a new window made from it puts that point under the pointer.
-    if app.win.drag_grab.is_none() {
-        app.win.drag_grab = ui.input(|i| i.pointer.press_origin()).or(Some(pos));
-    }
-    // Out of the window: onto another window's strip, or the desktop (W3).
-    if !busy && app.tab_dragged_out(ui.ctx(), from, view, pos, released) {
-        return None;
-    }
+    let pos = ui.ctx().pointer_latest_pos()?;
     match app.drop_target(pos, place) {
         TabDrop::Strip => {
             let x = pos.x;
@@ -832,23 +757,23 @@ pub fn mode_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 let inline_tabs = avail >= tabs_w + right + MODE_BAR_SEARCH_MIN;
                 if inline_tabs {
                     for (mode, label) in modes {
-                        if widgets::mode_tab(ui, tl!(label), app.win.mode == mode).clicked() {
+                        if widgets::mode_tab(ui, tl!(label), app.mode == mode).clicked() {
                             app.switch_mode(mode, true);
                         }
                     }
                 } else {
                     // Narrow window: the modes fold into one menu named after the current one.
                     // Read is not one of the four choices but can be active (View command): name it too.
-                    let current = if app.win.mode == Mode::Read {
+                    let current = if app.mode == Mode::Read {
                         tl!("Read")
                     } else {
-                        tl!(modes.iter().find(|(m, _)| *m == app.win.mode).map_or("All tools", |(_, l)| *l))
+                        tl!(modes.iter().find(|(m, _)| *m == app.mode).map_or("All tools", |(_, l)| *l))
                     };
                     let resp = widgets::ghost_button(ui, "chevron-down", current);
                     egui::Popup::menu(&resp).show(|ui| {
                         ui.set_min_width(160.0);
                         for (mode, label) in modes {
-                            if ui.add(egui::Button::selectable(app.win.mode == mode, tl!(label))).clicked() {
+                            if ui.add(egui::Button::selectable(app.mode == mode, tl!(label))).clicked() {
                                 app.switch_mode(mode, true);
                             }
                         }

@@ -2243,17 +2243,6 @@ kind = "font"
 usage = "Small special-icon subset embedded by egui default_fonts; retained in FontDefinitions::default(). Provenance: https://github.com/storytold/egui/blob/725a39fca940f77149ffbb9c58eef405a16997bc/crates/epaint_default_fonts/fonts/egui-icons.txt; complete MIT copyright and permission text in NOTICE."
 sha256 = "122806555c73df7cef55aa1d945289ae27fbc4dbbd31abbb4204ee0cda829cc8"
 
-[[asset]]
-path = "vendor/eframe/data/icon.png"
-title = "eframe default window icon"
-author = "Emil Ernerfeldt and the egui contributors"
-source = "https://github.com/storytold/egui/blob/725a39fca940f77149ffbb9c58eef405a16997bc/crates/eframe/data/icon.png"
-licence = "MIT OR Apache-2.0"
-licence_file = "vendor/eframe/LICENSE-MIT"
-kind = "icon"
-usage = "Compiled into the vendored eframe (vendor/README.md) as its fallback window icon; PDF Overlay sets its own icon, so this one is not shown. The same file the storytold/egui dependency compiled in before it was vendored"
-sha256 = "9e076c34e32a0b0ef35c62ebf6be8b5594a4601e7bcd478b681e9eff1f327973"
-
 [[bundled]]
 crate = "hayro-cmap"
 version = "0.1.0"
@@ -3148,7 +3137,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "translation"
 usage = "Spanish UI strings of this fork, merged over craft-i18n's by crates/ui-egui/build.rs"
-sha256 = "80835b69f18e5eeaac5f425a06c3f9abc6bfa159a79a66708526205b044ac34b"
+sha256 = "1feebd41c6fe0f9faf4f40b9b095e344242955e11402767f90dd45e8e0a874ab"
 
 [[asset]]
 path = "crates/ui-egui/src/i18n/overlay/fi.tsv"

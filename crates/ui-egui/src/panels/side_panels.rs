@@ -343,8 +343,7 @@ impl PaneContent<Pane> for Content<'_> {
         match pane {
             Pane::Tools => crate::panels::left_panel(self.app, ui),
             Pane::Side => {
-                let id = crate::multi_window::window_id(ui.ctx(), "pdfcraft-inspector-body");
-                ui.data_mut(|data| data.insert_temp(id, ui.max_rect()));
+                ui.data_mut(|data| data.insert_temp(egui::Id::unique("pdfcraft-inspector-body"), ui.max_rect()));
                 crate::panels::right_panel(self.app, ui);
             }
         }
@@ -381,7 +380,7 @@ fn state_of(panels: &SidePanels, pane: Pane) -> PaneState {
 fn open_panes(app: &PdfCraftApp) -> Vec<Pane> {
     let mut open = Vec::new();
     // Read mode hides the tools, not the navigation panes.
-    if app.win.left_open && app.win.mode != Mode::Read {
+    if app.win.left_open && app.mode != Mode::Read {
         open.push(Pane::Tools);
     }
     // Home and Combine files have no side panel; the choice is kept for the next document.
@@ -426,7 +425,7 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         crate::chrome::right_rail(app, ui);
     }
     // The expanded All tools view covers the panes.
-    if app.win.mode == Mode::AllTools && app.win.all_tools_full {
+    if app.mode == Mode::AllTools && app.win.all_tools_full {
         return;
     }
     let open = open_panes(app);

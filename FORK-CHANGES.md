@@ -46,7 +46,6 @@ notice requirement.
 | What changes | Where |
 |---|---|
 | Windows x64 builds on request, as Actions artifacts, never releases | `.github/workflows/overlay-windows.yml` (new) |
-| egui and eframe are vendored at the pinned storytold/egui revision with the five reviewed patches several windows need, kept vendored by the owner's decision (no upstream submission): egui's image and texture loaders count rounds over windows; eframe gains `native_window` (file dialogs owned by the window that asked), no repaint of a secondary window's unchanged frame, `assistive_technology_active` (the platform's accessibility signal), and an AccessKit adapter for every secondary window. Patch files and review records are in `vendor/patches/` | `vendor/egui` (new), `vendor/eframe` (new), `vendor/patches/` (new), `vendor/README.md`, `Cargo.toml` |
 | GitHub pull requests are bridged to the authoritative Forgejo repository, and upstream is trial-merged daily for review | `.github/workflows/forgejo-*.yml`, `scripts/automation` (new) |
 | Upstream workflows the fork doesn't use are removed or run only on demand | `.github/workflows/` |
 | Upstream releases come in by true merge of the release tag (`v0.15.0` in SYNC.13, `v0.18.0` in SYNC.15, `v0.21.1` in SYNC.17, resolved against `v0.18.0` as the base; SYNC.16's `v0.19.0` merge was not taken, and SYNC.17 carries its fixes forward; `v0.22.0` in SYNC.18a, resolved against `v0.21.1`); the SYNC.12 and SYNC.14 backports are part of them | see the Git history |

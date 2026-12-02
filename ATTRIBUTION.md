@@ -4,7 +4,7 @@
 
 Every asset PdfCraft includes, bundles or uses to build its published material, with its author, source and licence. The policy is in [AGENTS.md](AGENTS.md) §1. The machine-readable list, with the SHA-256 of every asset, is [ATTRIBUTION.toml](ATTRIBUTION.toml). Licence texts are kept beside the assets and summarised in [NOTICE](NOTICE).
 
-## In this repository (258)
+## In this repository (257)
 
 | Asset | Title | Author | Licence | Source | Used for |
 |---|---|---|---|---|---|
@@ -188,7 +188,6 @@ Every asset PdfCraft includes, bundles or uses to build its published material, 
 | `assets/fonts/Inter-Medium.ttf` | Inter Medium | The Inter Project Authors (Rasmus Andersson) | OFL-1.1 | https://github.com/rsms/inter | UI font, embedded in the app; demo PDF labels |
 | `assets/fonts/Inter-SemiBold.ttf` | Inter SemiBold | The Inter Project Authors (Rasmus Andersson) | OFL-1.1 | https://github.com/rsms/inter | UI font, embedded in the app; demo PDF labels |
 | `assets/fonts/JetBrainsMono-Regular.ttf` | JetBrains Mono Regular | The JetBrains Mono Project Authors | OFL-1.1 | https://github.com/JetBrains/JetBrainsMono | UI monospace font; demo PDF code |
-| `vendor/eframe/data/icon.png` | eframe default window icon | Emil Ernerfeldt and the egui contributors | MIT OR Apache-2.0 | https://github.com/storytold/egui/blob/725a39fca940f77149ffbb9c58eef405a16997bc/crates/eframe/data/icon.png | Compiled into the vendored eframe (vendor/README.md) as its fallback window icon; PDF Overlay sets its own icon, so this one is not shown. The same file the storytold/egui dependency compiled in before it was vendored |
 | `assets/app-icon/pdfcraft.svg` | PDF Overlay app icon (master vector) | PDF Overlay contributors (original geometric artwork, hand-written SVG; LIC.2) | MIT OR Apache-2.0 | Contributor-original (see assets/app-icon/README.md) | Master artwork; every other app-icon file is rendered from it (packaging/icons.sh) |
 | `assets/app-icon/pdfcraft-1024.png` | PDF Overlay app icon, 1024 px on Apple's icon grid | PDF Overlay contributors (original geometric artwork, hand-written SVG; LIC.2) | MIT OR Apache-2.0 | Contributor-original (see assets/app-icon/README.md) | Runtime window/Dock icon on macOS (apps/pdfcraft/src/main.rs) |
 | `assets/app-icon/pdfcraft.icns` | Legacy upstream PdfCraft lion icon (macOS .icns), unused by PDF Overlay | PdfCraft contributors (drawn by the project owner in ArtCraft; vectorised with craftrules vectorize_tile.py) | MIT OR Apache-2.0 | Contributor-original (see assets/app-icon/README.md) | macOS app bundle icon for upstream packaging only; this fork builds no macOS packages and does not regenerate it (packaging/icons.sh needs iconutil) |

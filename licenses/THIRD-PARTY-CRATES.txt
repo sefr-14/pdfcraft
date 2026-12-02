@@ -4579,42 +4579,6 @@ THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-  - eframe 0.37.0 <https://github.com/emilk/egui/tree/main/crates/eframe>
-    authors: Emil Ernerfeldt <emil.ernerfeldt@gmail.com>
-  - egui 0.37.0 <https://github.com/emilk/egui>
-    authors: Emil Ernerfeldt <emil.ernerfeldt@gmail.com>
-
-Copyright (c) 2018-2021 Emil Ernerfeldt <emil.ernerfeldt@gmail.com>
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-
-================================================================================
-MIT License (MIT)
-
-Used by:
   - cbc 0.2.1 <https://github.com/RustCrypto/block-modes>
     authors: RustCrypto Developers
 
@@ -7347,9 +7311,13 @@ Used by:
   - craft-ui 0.1.0 <https://github.com/storytold/craft-libs>
   - ecolor 0.37.0 <https://github.com/emilk/egui>
     authors: Emil Ernerfeldt <emil.ernerfeldt@gmail.com>; Andreas Reich <reichandreas@gmx.de>
+  - eframe 0.37.0 <https://github.com/emilk/egui/tree/main/crates/eframe>
+    authors: Emil Ernerfeldt <emil.ernerfeldt@gmail.com>
   - egui-wgpu 0.37.0 <https://github.com/emilk/egui/tree/main/crates/egui-wgpu>
     authors: Nils Hasenbanck <nils@hasenbanck.de>; embotech <opensource@embotech.com>; Emil Ernerfeldt <emil.ernerfeldt@gmail.com>
   - egui-winit 0.37.0 <https://github.com/emilk/egui/tree/main/crates/egui-winit>
+    authors: Emil Ernerfeldt <emil.ernerfeldt@gmail.com>
+  - egui 0.37.0 <https://github.com/emilk/egui>
     authors: Emil Ernerfeldt <emil.ernerfeldt@gmail.com>
   - egui_extras 0.37.0 <https://github.com/emilk/egui>
     authors: Dominik Rössler <dominik@freshx.de>; Emil Ernerfeldt <emil.ernerfeldt@gmail.com>; René Rössler <rene@freshx.de>
@@ -7391,9 +7359,9 @@ Used by:
   - pdfcraft-ui-egui 0.21.1
   - pdfcraft-xfa 0.21.1 <https://github.com/storytold/pdfcraft>
   - pdfcraft-xfdf 0.21.1
-  - accesskit 0.25.2 <https://github.com/AccessKit/accesskit>
+  - accesskit 0.25.1 <https://github.com/AccessKit/accesskit>
     authors: The AccessKit contributors
-  - accesskit_consumer 0.39.2 <https://github.com/AccessKit/accesskit>
+  - accesskit_consumer 0.39.1 <https://github.com/AccessKit/accesskit>
     authors: The AccessKit contributors
   - accesskit_windows 0.35.1 <https://github.com/AccessKit/accesskit>
     authors: The AccessKit contributors

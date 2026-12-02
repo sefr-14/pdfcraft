@@ -357,63 +357,9 @@ fn retry_with_gl(choice: RendererChoice, app_started: bool) -> bool {
 
 /// The window and renderer settings for one run.
 fn native_options(integrated: bool, app_frame: bool, renderer: eframe::Renderer) -> eframe::NativeOptions {
-    let viewport = window_template(integrated, app_frame).with_title("PDF Overlay").with_inner_size([1440.0, 920.0]);
-    let persistence_path = settings_dir().map(|d| d.join("app.ron"));
-    // Set explicitly, so the renderer never depends on which one eframe defaults to.
-    let mut native = eframe::NativeOptions { viewport, persistence_path, renderer, ..Default::default() };
-    // PdfCraft installs its own last-resort system face (`PDFCRAFT_SYSTEM_FONTS`); eframe's
-    // provider would read every installed face, including proprietary ones, into every UI pass.
-    native.system_font_fallback = false;
-    // Where the monitors are, for placing new windows, and the other windows' raw input
-    // (TAB.WINDOW.1).
-    native.viewport_hooks = Some(std::sync::Arc::new(WindowHooks));
-    if renderer == eframe::Renderer::Wgpu {
-        configure_gpu(&mut native);
-    }
-    native
-}
-
-/// Tells the app where the monitors are whenever eframe makes a window (TAB.WINDOW.1): egui
-/// reports a monitor's size but not its position. On Windows the app asks the system itself, for
-/// the work area too (`pdfcraft_ui_egui::monitors`). Also does the raw-input work of the windows
-/// after the first.
-struct WindowHooks;
-
-impl eframe::ViewportHooks for WindowHooks {
-    fn window_created(&self, _viewport: egui::ViewportId, window: &winit::window::Window) {
-        let monitors = window
-            .available_monitors()
-            .map(|m| {
-                let (p, s) = (m.position(), m.size());
-                pdfcraft_ui_egui::monitors::MonitorArea::whole(egui::Rect::from_min_size(
-                    egui::pos2(p.x as f32, p.y as f32),
-                    egui::vec2(s.width as f32, s.height as f32),
-                ))
-            })
-            .collect();
-        pdfcraft_ui_egui::monitors::set_known(monitors);
-        // A tab drag can follow the pointer out of its window where the system reports the
-        // pointer outside while the button is held: Windows (SetCapture) and X11 (the implicit
-        // grab), not Wayland (TAB.WINDOW.1 W3, W0-4).
-        use winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
-        let tracking =
-            matches!(window.window_handle().map(|h| h.as_raw()), Ok(RawWindowHandle::Win32(_) | RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)));
-        pdfcraft_ui_egui::multi_window::set_drag_tracking(tracking);
-        // A real native window: its place is the platform's, so windows keep themselves whole
-        // on their monitor (TAB.WINDOW.1).
-        pdfcraft_ui_egui::multi_window::set_native_placement(true);
-    }
-
-    /// eframe calls the app's own raw-input hook for the first window only (TAB.WINDOW.1 W2d).
-    fn raw_input(&self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        pdfcraft_ui_egui::multi_window::other_window_raw_input(ctx, raw_input);
-    }
-}
-
-/// Every window's frame, icon and limits: the first window's, and each window made later
-/// (TAB.WINDOW.1), which then gets its own title, size and position.
-fn window_template(integrated: bool, app_frame: bool) -> egui::ViewportBuilder {
     let mut viewport = egui::ViewportBuilder::default()
+        .with_title("PDF Overlay")
+        .with_inner_size([1440.0, 920.0])
         .with_min_inner_size(pdfcraft_ui_egui::MIN_WINDOW_SIZE)
         .with_drag_and_drop(true)
         // Wayland app id: matches packaging/linux/ai.storyteller.pdfcraft.desktop.
@@ -438,7 +384,16 @@ fn window_template(integrated: bool, app_frame: bool) -> egui::ViewportBuilder {
         // The tab strip is the title bar (pdfcraft_ui_egui::window_controls).
         viewport = viewport.with_decorations(false);
     }
-    viewport
+    let persistence_path = settings_dir().map(|d| d.join("app.ron"));
+    // Set explicitly, so the renderer never depends on which one eframe defaults to.
+    let mut native = eframe::NativeOptions { viewport, persistence_path, renderer, ..Default::default() };
+    // PdfCraft installs its own last-resort system face (`PDFCRAFT_SYSTEM_FONTS`); eframe's
+    // provider would read every installed face, including proprietary ones, into every UI pass.
+    native.system_font_fallback = false;
+    if renderer == eframe::Renderer::Wgpu {
+        configure_gpu(&mut native);
+    }
+    native
 }
 
 /// What the command line asked for, kept so a second run (with OpenGL) can start the same way.
@@ -522,7 +477,6 @@ fn app_creator<'a>(
     Box::new(move |cc| {
         started.set(true);
         let mut app = PdfCraftApp::new();
-        app.windows.template = Some(window_template(integrated, window_controls.is_some()));
         // First start (or settings from before Units existed): the region's unit.
         app.units = pdfcraft_ui_egui::units::Unit::system();
         #[cfg(target_os = "linux")]
