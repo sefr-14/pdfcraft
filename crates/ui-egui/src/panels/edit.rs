@@ -24,7 +24,7 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens, g
     let mut run = None;
     let mut tool = None;
     // Back to All tools only when Edit was opened from there; the Edit tab is its own way back.
-    let from_all_tools = app.mode != crate::Mode::Edit;
+    let from_all_tools = app.win.mode != crate::Mode::Edit;
     ui.horizontal(|ui| {
         if from_all_tools && icons::button(ui, "chevron-left", 26.0, false, tl!("Back to all tools")).clicked() {
             app.win.left = LeftPanel::AllTools;
@@ -84,7 +84,7 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens, g
         widgets::section_title(ui, tl!("Add content"));
         let content: Vec<_> =
             g.sections.iter().filter(|s| s.title == "Add content").flat_map(|s| s.items.iter()).filter(|i| i.command != "edit.edit_text").collect();
-        let more_id = egui::Id::unique("edit_panel_more");
+        let more_id = crate::multi_window::window_id(ui.ctx(), "edit_panel_more");
         let more = ui.data(|d| d.get_temp::<bool>(more_id)).unwrap_or(false);
         let shown = if more { content.len() } else { EDIT_CONTENT_SHOWN.min(content.len()) };
         for i in content.iter().take(shown) {

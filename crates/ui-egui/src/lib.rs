@@ -72,6 +72,8 @@ pub mod i18n;
 pub mod theme;
 pub mod viewer_prefs;
 pub mod window_ui;
+// This fork: windows besides the main one (TAB.WINDOW.1 W2a).
+pub mod multi_window;
 pub use window_ui::WindowUi;
 mod widgets;
 
@@ -188,6 +190,7 @@ use platform::file_filter;
 pub use platform::file_watch;
 #[cfg(target_os = "macos")]
 use platform::macos_association;
+pub use platform::monitors;
 pub use platform::motion;
 #[cfg(not(target_arch = "wasm32"))]
 use platform::open_worker;
@@ -343,10 +346,26 @@ struct PendingDestination {
 pub struct PdfCraftApp {
     /// This window's tabs, panes, panels, tool, keys and notices (TAB.WINDOW.1).
     pub win: WindowUi,
+    /// The windows besides the main one (TAB.WINDOW.1 W2a); empty until a command makes one.
+    pub windows: multi_window::Windows,
+    /// The other window being drawn now, whose state is in `win` for its pass.
+    pub(crate) drawing_window: Option<multi_window::WindowId>,
+    /// Preferences ▸ "Keep all documents in one window" (TAB.WINDOW.1): on by default while
+    /// several windows are a preview; on, every tab stays in the main window.
+    pub keep_one_window: bool,
+    /// Tests: act as if native windows were available (the test harness has none).
+    #[cfg(test)]
+    pub(crate) force_native_windows: bool,
+    /// Tests: act as if an assistive technology were (or weren't) in use, instead of asking the
+    /// platform.
+    #[cfg(test)]
+    pub(crate) force_assistive: Option<bool>,
+    /// Tests: the documents a pass suspended the rendering of (`finish_render_frame`).
+    #[cfg(test)]
+    pub(crate) suspended_docs: Vec<DocId>,
     pub session: Session,
     /// The interface language signature status captions were last drawn in.
     pub(crate) status_captions_lang: Option<i18n::Lang>,
-    pub mode: Mode,
     /// Workspace used for newly opened PDFs; independent of PDF Initial View metadata.
     pub default_mode: Mode,
     /// Page display and zoom for newly opened PDFs that don't ask for their own (Preferences ▸
@@ -360,8 +379,6 @@ pub struct PdfCraftApp {
     /// The Preferences ▸ Date format box while it's being edited, or while it holds an invalid
     /// pattern (the session keeps the last valid one).
     pub date_format_draft: Option<String>,
-    /// Explicit CLI/control mode lasts for this session and is never persisted.
-    mode_override: Option<Mode>,
     /// A portfolio that just opened and the name-tree key of the attachment it presents first
     /// (`/Collection /D`), opened by [`Self::present_portfolios`] on the next frame while the
     /// portfolio is still the active tab.
@@ -481,6 +498,10 @@ pub struct PdfCraftApp {
     pub last_session: last_session::LastSession,
     /// Quitting closes unsaved tabs one by one: what was open when the quit began.
     quit_session: Option<last_session::LastSession>,
+    /// The last session's windows still to be made, once their files are open (TAB.WINDOW.1 W4).
+    pub(crate) restoring: Option<multi_window::Restore>,
+    /// The CPU time eframe measured for the last frame, in seconds.
+    pub(crate) last_frame_cpu: Option<f32>,
     /// Preferences: reload a document when its file changes on disk (#431).
     pub reload_changed_files: bool,
     /// Preferences: ask for a newer release when the desktop app starts (#5737). Off, the app
@@ -636,6 +657,9 @@ pub struct PdfCraftApp {
     /// Tests: the part of the next frame that panics on purpose.
     #[cfg(test)]
     panic_next: Option<frame_guard::FramePart>,
+    /// Tests: drawing any window but the main one panics.
+    #[cfg(test)]
+    pub(crate) panic_in_other_window: bool,
     /// Action Wizard: the user's actions, the dialog state, the running action and (tests) the
     /// files to use instead of a picker.
     pub custom_actions: Vec<pdfcraft_engine::actions::Action>,
@@ -770,6 +794,9 @@ pub struct PdfCraftApp {
     /// The window's size and place kept across a minimized close (desktop).
     #[cfg(not(target_arch = "wasm32"))]
     pub window_state: window_state::WindowState,
+    /// The first window, in its first seconds: kept whole inside its monitor's usable area once
+    /// its frame is known (eframe restores it inside the monitor, not off the taskbar).
+    pub(crate) root_settle: crate::multi_window::Settle,
     styled: bool,
     fonts_ready: bool,
     /// The CJK fallback order the installed fonts follow (see `theme::installed_font_definitions`).

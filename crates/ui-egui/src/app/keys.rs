@@ -2,9 +2,53 @@
 use super::*;
 
 impl PdfCraftApp {
-    pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
+    /// The keyboard of a window other than the first, at the start of its pass and from its own
+    /// input (TAB.WINDOW.1): what the first window's `logic` does with its keys, in the same
+    /// order. Shortcuts (Ctrl+W, Rotate, zoom, the page keys…) act on this window's tabs; a
+    /// question shown here reads its keys here; a dialog open in another window holds this one
+    /// (T-3, in [`Self::shortcuts`]). The first window's keys stay in `logic`.
+    pub(crate) fn window_keys(&mut self, ctx: &egui::Context) {
+        if !self.drawing_other_window() {
+            return;
+        }
+        // Shortcuts deferred last pass of this window: its field has taken that typing since.
+        let deferred = std::mem::take(&mut self.win.deferred_commands);
+        // The input a click in this window's menu stands for, before anything reads its keys.
+        self.release_menu_input(ctx);
+        craft_menu::bar::leave_for_shortcut(ctx);
+        self.win.hotbar.close_hidden_picker(ctx, self.hotbar_hidden());
+        self.win.page_keys = page_keys::PageKeys::new(self.over_pages(ctx));
+        self.shortcuts(ctx);
+        let blocked = self.modal_open() || self.win.palette_open || !ctx.input(|i| i.focused);
+        let tiled = self.tiled();
+        for (index, view) in self.win.views.iter_mut().enumerate() {
+            let shut = blocked || self.win.active != Some(index);
+            view.objects.set_input_blocked(shut);
+            if blocked || (self.win.active != Some(index) && !tiled) {
+                view.auto_scroll.cancel();
+                if matches!(self.win.quick_tool, QuickTool::EditText | QuickTool::AddText) {
+                    view.cancel_edit_text_gestures();
+                }
+            }
+        }
+        if self.process_pending_edits() && self.close_request.is_none() {
+            for (id, view) in deferred {
+                if self.active_key() == view {
+                    self.execute(id);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn shortcuts(&mut self, ctx: &egui::Context) {
         // This frame's Escape is free until something owns it (this fork, OV11: `escape`).
         self.escape_reserved = false;
+        // A dialog or question open in another window holds this one (T-3): its keys answer
+        // nothing and run nothing here. The window showing it reads them (`dialog_keys`).
+        if self.blocked_by_dialog() {
+            self.escape_reserved = true;
+            return;
+        }
         // "Save changes?" is modal: its keys are its own (⌘D is Don't save there, not Document
         // properties; Escape cancels it rather than clearing a selection), and nothing may run
         // underneath it. They are read here, before the canvas can consume them.
@@ -29,6 +73,8 @@ impl PdfCraftApp {
         }
         // The other dialogs and prompts are modal too (⌘W closed the file behind Preferences,
         // #870).
+        // (A window other than the first reads only these, while the dialog shows in it:
+        // `dialog_keys`.)
         if self.modal_open() {
             self.escape_reserved = true;
             return;

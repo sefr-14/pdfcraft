@@ -163,14 +163,26 @@ ecolor = { git = "https://github.com/storytold/egui.git", rev = "725a39fca940f77
 emath = { git = "https://github.com/storytold/egui.git", rev = "725a39fca940f77149ffbb9c58eef405a16997bc" }
 epaint = { git = "https://github.com/storytold/egui.git", rev = "725a39fca940f77149ffbb9c58eef405a16997bc" }
 epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "725a39fca940f77149ffbb9c58eef405a16997bc" }
-egui = { git = "https://github.com/storytold/egui.git", rev = "725a39fca940f77149ffbb9c58eef405a16997bc" }
+# egui is the storytold/egui 725a39fc crate plus one reviewed patch (the shared loaders count rounds
+# over viewports, TAB.WINDOW.1: secondary windows kept re-rasterising their icons), vendored until
+# it lands in storytold/egui. See vendor/README.md.
+egui = { path = "vendor/egui" }
 egui-winit = { git = "https://github.com/storytold/egui.git", rev = "725a39fca940f77149ffbb9c58eef405a16997bc" }
 egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "725a39fca940f77149ffbb9c58eef405a16997bc" }
 egui_glow = { git = "https://github.com/storytold/egui.git", rev = "725a39fca940f77149ffbb9c58eef405a16997bc" }
 egui_extras = { git = "https://github.com/storytold/egui.git", rev = "725a39fca940f77149ffbb9c58eef405a16997bc" }
 egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "725a39fca940f77149ffbb9c58eef405a16997bc" }
 egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev = "725a39fca940f77149ffbb9c58eef405a16997bc" }
-eframe = { git = "https://github.com/storytold/egui.git", rev = "725a39fca940f77149ffbb9c58eef405a16997bc" }
+# eframe is the storytold/egui 725a39fc crate plus one reviewed patch (`native_window`, TAB.WINDOW.1:
+# parenting file dialogs to the window that asked), vendored until it lands in storytold/egui. See
+# vendor/README.md.
+eframe = { path = "vendor/eframe" }
 egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "725a39fca940f77149ffbb9c58eef405a16997bc" }
 egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "725a39fca940f77149ffbb9c58eef405a16997bc" }
 winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
+
+# The same vendored eframe and egui for the crates of storytold/egui that reach them inside that
+# repository (egui_kittest, egui-winit, egui_extras, ...), so one of each is built.
+[patch."https://github.com/storytold/egui.git"]
+eframe = { path = "vendor/eframe" }
+egui = { path = "vendor/egui" }

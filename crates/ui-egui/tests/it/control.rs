@@ -1549,6 +1549,63 @@ fn screenshots_of_window_and_region() {
     assert!(outside.contains("inside the window"), "{outside}");
 }
 
+/// TAB.WINDOW.1 W2d: `ui.state` lists the windows; `ui.screenshot` takes the window to show,
+/// 1 (the first) captured natively, and refuses what it can't do with a message saying why.
+#[test]
+fn screenshots_name_the_window_and_state_lists_them() {
+    let (mut h, c) = harness();
+    h.render().expect("the test renderer draws");
+    let state = ok(&mut h, &c, "ui.state", json!({}));
+    let windows = state["windows"].as_array().expect("a windows list");
+    assert_eq!(windows.len(), 1, "{state}");
+    assert_eq!(windows[0]["window"], 1);
+    assert_eq!(windows[0]["first"], true);
+    assert_eq!(windows[0]["screenshot"], "native");
+    assert_eq!(windows[0]["tabs"].as_array().map(Vec::len), Some(1));
+    let shot = ok(&mut h, &c, "ui.screenshot", json!({ "window": 1 }));
+    assert!(shot["png_base64"].is_string() && shot.get("source").is_none(), "window 1 is the native capture");
+    let none = call(&mut h, &c, "ui.screenshot", json!({ "window": 2 })).unwrap_err();
+    assert!(none.contains("no window 2"), "{none}");
+    for bad in [json!(0), json!(-1), json!(1.5), json!("2")] {
+        let e = call(&mut h, &c, "ui.screenshot", json!({ "window": bad })).unwrap_err();
+        assert!(e.contains("window must be a whole number from 1"), "{bad}: {e}");
+    }
+    let region = call(&mut h, &c, "ui.screenshot", json!({ "window": 2, "region": [0, 0, 10, 10] })).unwrap_err();
+    assert!(region.contains("region applies to window 1 only"), "{region}");
+    let dpi = call(&mut h, &c, "ui.screenshot", json!({ "window": 2, "dpi": 5000 })).unwrap_err();
+    assert!(dpi.contains("dpi must be"), "{dpi}");
+}
+
+/// TAB.WINDOW.1 W2e: the window tools. With the default "Keep all documents in one window" they
+/// list the one window and refuse to make others, saying how to allow them; bad numbers are
+/// refused with what is allowed.
+#[test]
+fn window_tools_list_and_refuse_with_reasons() {
+    let (mut h, c) = harness();
+    let list = ok(&mut h, &c, "ui.windows", json!({}));
+    assert_eq!(list["windows"].as_array().map(Vec::len), Some(1), "{list}");
+    assert_eq!(list["available"], false);
+    assert!(list["unavailable_reason"].is_string(), "{list}");
+    let new = call(&mut h, &c, "ui.window.new", json!({ "tab": 0 })).unwrap_err();
+    assert!(new.contains("keep_one_window value=false"), "{new}");
+    for (method, params, says) in [
+        ("ui.window.new", json!({}), "tab must be"),
+        ("ui.window.new", json!({ "tab": 5 }), "has no tab 5"),
+        ("ui.window.new", json!({ "window": 2, "tab": 0 }), "there is no window 2"),
+        ("ui.window.move", json!({ "tab": 0 }), "missing to"),
+        ("ui.window.move", json!({ "tab": 0, "to": 0 }), "no window 0"),
+        ("ui.window.close", json!({}), "missing window"),
+        ("ui.window.focus", json!({ "window": "one" }), "must be a window number"),
+        ("ui.window.merge", json!({}), "only one window"),
+    ] {
+        let e = call(&mut h, &c, method, params.clone()).unwrap_err();
+        assert!(e.contains(says), "{method} {params}: {e}");
+    }
+    // Window 1 can be focused and closed through the tools like any other (closing the last
+    // window quits, asking about unsaved work as Quit does).
+    ok(&mut h, &c, "ui.window.focus", json!({ "window": 1 }));
+}
+
 #[test]
 fn loopback_transport_requires_the_token() {
     use std::io::{BufRead, BufReader, Write};
@@ -1966,7 +2023,7 @@ fn read_mode_retains_existing_rail_click_to_close_policy() {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Bookmarks").click();
     h.run_steps(3);
     assert_eq!(h.state().win.right, None);
-    assert_eq!(h.state().mode, pdfcraft_ui_egui::Mode::Read);
+    assert_eq!(h.state().win.mode, pdfcraft_ui_egui::Mode::Read);
 }
 
 #[test]

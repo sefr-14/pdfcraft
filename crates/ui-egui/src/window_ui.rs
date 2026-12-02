@@ -6,10 +6,14 @@
 use pdfcraft_engine::DocId;
 
 use crate::canvas::{self, DocView};
-use crate::state::{LeftPanel, QuickTool, RightPanel};
+use crate::state::{LeftPanel, Mode, QuickTool, RightPanel};
 use crate::{ViewLayout, hotbar, page_keys, panes, side_panels, tool_keys};
 
 pub struct WindowUi {
+    /// This window's mode (Edit, Read…): each window has its own (TAB.WINDOW.1 O-2).
+    pub mode: Mode,
+    /// Explicit CLI/control mode lasts for this session and is never persisted.
+    pub(crate) mode_override: Option<Mode>,
     /// Split view (`panes`); which pane shows each tab is its view's.
     pub panes: panes::Panes,
     /// Tools side and pane widths; which panes are open is `left_open` and `right`.
@@ -83,6 +87,19 @@ pub struct WindowUi {
     pub(crate) page_keys: page_keys::PageKeys,
     /// The window title last sent to the platform.
     pub window_title: String,
+    /// Where this window is and what its tab strip holds, at its last pass (W3: tabs dragged
+    /// between windows are hit against it).
+    pub(crate) frame: crate::multi_window::WindowFrame,
+    /// A tab drag Escape (or a dialog, or losing the keyboard) cancelled: it does nothing until
+    /// the button is let go.
+    pub(crate) cancelled_drag: bool,
+    /// Where the pointer was last seen during this window's tab drag.
+    pub(crate) drag_pos: Option<egui::Pos2>,
+    /// Where this window's tab drag took hold of the tab.
+    pub(crate) drag_grab: Option<egui::Pos2>,
+    /// What this window's passes saw of the pointer and its tab drags (for `ui.windows`: a tab
+    /// drag that does nothing says whether the window saw the button at all).
+    pub(crate) input_trace: crate::multi_window::InputTrace,
     /// The web page's title last set: the window title, but always with the file's name.
     pub page_title: String,
 }
@@ -91,6 +108,8 @@ impl WindowUi {
     /// A window with no tabs, showing Home, as PdfCraft starts.
     pub fn new() -> Self {
         Self {
+            mode: Mode::AllTools,
+            mode_override: None,
             panes: Default::default(),
             views: Vec::new(),
             closed_tabs: Vec::new(),
@@ -127,6 +146,11 @@ impl WindowUi {
             menu_pastes: 0,
             page_keys: Default::default(),
             window_title: String::new(),
+            frame: Default::default(),
+            cancelled_drag: false,
+            drag_pos: None,
+            drag_grab: None,
+            input_trace: Default::default(),
             page_title: String::new(),
         }
     }

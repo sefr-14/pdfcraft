@@ -17,6 +17,98 @@ Review upstream changes before replacing the snapshot and run the lifecycle and 
 | [LICENSE-MIT](edit-session/LICENSE-MIT) | `665a942f9317a358930b470ad522a22a58ff6c346db0395463ec84dd3e19d775` |
 | [LICENSE-APACHE](edit-session/LICENSE-APACHE) | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
 
+## eframe (TAB.WINDOW.1: `native_window`, idle immediate frames, assistive technology, secondary-window adapters)
+
+`vendor/eframe` is the `eframe` crate of storytold/egui at
+`725a39fca940f77149ffbb9c58eef405a16997bc` (the revision every other egui crate is pinned to)
+plus four reviewed patches (no upstream submission has been made; the patch files and review
+records are in `vendor/patches/`). Both `[patch.crates-io]` and
+`[patch."https://github.com/storytold/egui.git"]` point `eframe` here, so one eframe is built.
+
+- **The patch** (4 files, +104 / −2, a registry unit test included): `eframe::native_window(viewport)`
+  returns the native window of any live viewport, so a file dialog can be parented to the window
+  that asked with no `unsafe` (`winit::Window` implements the raw-window-handle traits safely).
+  eframe keeps a weak reference per viewport: registered where it holds the window's `Arc`
+  (wgpu: on creation; glow: `initialize_window`), removed beside the `window_destroyed` hook. No
+  existing API or behaviour changes. Review record: `vendor/patches/REVIEW-native-window.md`; patch
+  `vendor/patches/eframe/0001-*.patch` (commit `86704d8` of the egui review clone).
+- **The second patch** (`src/native/idle_frame.rs` new, both integrations and `mod.rs`; 6 unit
+  tests): an immediate viewport (a secondary window drawn from its parent's pass) no longer
+  tessellates, paints and presents a frame that would show what it already shows. Identical
+  shapes are not enough: it paints after any redraw request for the window (system expose,
+  input, animations, repaint requests), occlusion, resize or scale change; after a frame that
+  may not have been presented (wgpu surface status, glow swap failure); when its own texture
+  changes are waiting; when a texture it draws changed in any viewport's pass; with paint
+  callbacks; or when size, scale or shapes differ. Review record: `vendor/patches/REVIEW-idle-window-frames.md`;
+  patch `vendor/patches/eframe/0002-*.patch` (commit `83e54ac`, on top of the first patch).
+- **The third patch** (`src/native/winit_integration.rs`, `src/lib.rs`; 1 unit test):
+  `eframe::assistive_technology_active()` reports whether a platform accessibility client is
+  using the app, from AccessKit's own adapter events (`InitialTreeRequested` sets it,
+  `AccessibilityDeactivated` clears it). egui's AccessKit switch can't tell, as the app's
+  control channel turns it on too. Linux (AT-SPI) reports both events; Windows only
+  activation, so it stays on there. It drives the one-window fallback for assistive technology
+  (TAB.WINDOW.1 PRD §5). Review record: `vendor/patches/REVIEW-assistive-technology.md`; patch
+  `vendor/patches/eframe/0003-*.patch` (commit `48793f3`).
+- **The fourth patch** (the three integration files; 7 unit tests): every secondary native
+  window gets its own AccessKit adapter (created hidden, as `accesskit_winit` requires, then
+  shown), so each window exposes its own accessibility tree and any window's activation reaches
+  `assistive_technology_active()`; AccessKit and that flag go off only when the last active
+  window deactivates (`ActiveAccessKitWindows`; a closed window is forgotten). It is the W0
+  probe's patch (`ddc3978`, `eead8fc`), carried onto the three patches above as `bd29009` and
+  `003adc3`: `vendor/patches/eframe/0004-*.patch` and `0005-*.patch`, review record
+  `vendor/patches/REVIEW-secondary-adapters.md`. It needs the AccessKit update in `Cargo.lock` (accesskit_unix
+  0.24.1, accesskit_atspi_common 0.21.1: a second adapter panicked with 0.21.0).
+- **Files:** `src/`, `data/icon.png` (in `ATTRIBUTION.toml`), `README.md`, and the workspace's
+  `LICENSE-MIT` and `LICENSE-APACHE`, copied unchanged. `Cargo.toml` is eframe's own with the
+  workspace inheritance written out (versions, edition, licence and the workspace dependency
+  specs; its `[lints] workspace = true` dropped, as the copy is outside a workspace). Every other
+  file equals the revision above except the patched ones:
+
+| File | SHA-256 |
+| --- | --- |
+| `src/native/viewport_hooks.rs` | `9dcac812a4cce477224c8061d9bbf7744d8a5b3566ce3ab3d7e516d3848204aa` |
+| `src/native/wgpu_integration.rs` | `6d04731ce720166ced9b16d6018496e80bb41e2f86488e05e4d46538056b146c` |
+| `src/native/glow_integration.rs` | `30a8021b7299283d34efba54e38fba7523b88b135ed341d557018d824819cbea` |
+| `src/native/idle_frame.rs` | `59095eb94c807d9abcbf6410b05f8763a7025daa38eb438e2e29fe34c36d8113` |
+| `src/native/mod.rs` | `a35d8d609979e71b7a814e8ccaeb006470f0dbec0ec1a6fc8f1a41cfb8706545` |
+| `src/lib.rs` | `acdd698713d0d5fa8af7af2acad749567723240c49183d6e7da4f8fed77b1b66` |
+| `src/native/winit_integration.rs` | `c7b2829b1f5ad11ae4a019f342cbdb3ed7dfe68aff87c6a9f5de0049c03294ab` |
+| `Cargo.toml` | `512c8a7a58139375ec9724aaec7da57779853509e47683dd0b1d37d6723b90a9` |
+
+To drop the copy, should storytold/egui ever carry the patch: point `eframe` back at the new egui revision
+with the other egui crates and delete `vendor/eframe` and its `ATTRIBUTION.toml` entry.
+
+## egui (TAB.WINDOW.1: loader rounds)
+
+`vendor/egui` is the `egui` crate of storytold/egui at
+`725a39fca940f77149ffbb9c58eef405a16997bc` plus one reviewed patch (no upstream submission has
+been made; see `vendor/patches/`). Both `[patch.crates-io]` and `[patch."https://github.com/storytold/egui.git"]`
+point `egui` here, so one egui is built (the other egui crates of that revision use it too).
+
+- **The patch** (`src/context.rs`, one call site, `LoaderRounds` and 4 unit tests): the shared
+  image and texture loaders evict an entry of a URI held at several sizes when it wasn't used in
+  the current or previous pass, and `Context` gave them the pass counter of whichever viewport
+  had just ended. Each viewport counts its own passes, so the first window's passes evicted what
+  only a later window drew: every secondary window re-rasterised and re-uploaded its multi-size
+  icons on every frame. The loaders now count *rounds* (a round ends when a viewport ends a
+  second pass in it; with one viewport a round is a pass). Entries stay while any window draws
+  them, sizes no window draws are still evicted, and the cache stays bounded when one window
+  repaints alone. Review record: `vendor/patches/REVIEW-loader-rounds.md`;
+  patch `vendor/patches/egui/0001-*.patch` (commit `2073e3f` of the egui review clone).
+- **Files:** `src/` (equal to the revision above except `src/context.rs`), the workspace's
+  `LICENSE-MIT` and `LICENSE-APACHE` unchanged, a short `README.md`, and `Cargo.toml`: egui's
+  own with the workspace inheritance written out (versions, edition, licence, dependency specs;
+  `[lints] workspace = true` dropped). egui's `assets/`, `examples/` and `tests/` are left out
+  (not built into the library).
+
+| File | SHA-256 |
+| --- | --- |
+| `src/context.rs` | `80bf0afc6b8f3c21f551726e0a50f69f3e4dd722e08beb2b23f61aa637a55f4b` |
+| `Cargo.toml` | `7f9d627a14c7d52f47ce67ae2e84f73d76a57bfba708de12b0464b33e0927ab9` |
+
+To drop the copy, should storytold/egui ever carry the patch: point `egui` back at the new egui revision
+with the other egui crates and delete `vendor/egui`.
+
 ## Window-stack provenance after the egui 0.37 migration
 
 The checked-in, resolved Cargo graph pins `winit` to storytold/winit

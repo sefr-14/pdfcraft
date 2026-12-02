@@ -1,0 +1,307 @@
+From bd29009ae6edd0fb924255e67eb809c05da3ea77 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 17 Nov 2026 19:49:48 +0000
+Subject: [PATCH 4/5] eframe: give secondary native viewports their own
+ AccessKit adapter
+
+eframe created an AccessKit adapter for the root window only, so screen
+readers saw the root and nothing of the other viewports, although egui
+already builds one tree per viewport and routes AccessKit events by window.
+
+For each non-root viewport, in both the wgpu and glow integrations:
+- create the window hidden (accesskit_winit requires the adapter to be
+  attached before a window is first shown),
+- call egui_winit::State::init_accesskit with the event-loop proxy, which is
+  now kept in SharedState / GlutinWindowContext,
+- then show the window unless its builder asks for it hidden.
+
+AccessKit enablement is context-global, so the windows whose adapter is
+active are tracked, and disable_accesskit is called only when the last of
+them deactivates. Closed windows are dropped from that set.
+
+The root window's path is unchanged.
+
+This is the patch from the PDF Overlay W0 probe (a11y-patch/eframe.diff),
+applied unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01WNK9wxtbM8PwTyi95DbMKd
+---
+ crates/eframe/src/native/glow_integration.rs  | 51 ++++++++++++++++---
+ crates/eframe/src/native/wgpu_integration.rs  | 36 ++++++++++++-
+ crates/eframe/src/native/winit_integration.rs | 11 +++-
+ 3 files changed, 87 insertions(+), 11 deletions(-)
+
+diff --git a/crates/eframe/src/native/glow_integration.rs b/crates/eframe/src/native/glow_integration.rs
+index 4fb941f..4eb8026 100644
+--- a/crates/eframe/src/native/glow_integration.rs
++++ b/crates/eframe/src/native/glow_integration.rs
+@@ -133,6 +133,12 @@ struct GlutinWindowContext {
+ 
+     /// When each texture last changed, for leaving out unchanged immediate frames.
+     texture_log: TextureLog,
++    /// Gives each secondary window its own AccessKit adapter. Set once the app runs.
++    accesskit_proxy: Option<EventLoopProxy<UserEvent>>,
++
++    /// Windows whose AccessKit adapter is active.
++    #[cfg(feature = "accesskit")]
++    accesskit_active: ahash::HashSet<WindowId>,
+ }
+ 
+ struct Viewport {
+@@ -394,6 +400,7 @@ impl<'app> GlowWinitApp<'app> {
+         #[cfg(feature = "accesskit")]
+         {
+             let event_loop_proxy = self.repaint_proxy.lock().clone();
++            glutin.accesskit_proxy = Some(event_loop_proxy.clone());
+             let viewport = glutin.viewports.get_mut(&ViewportId::ROOT).unwrap(); // we always have a root
+             if let Viewport {
+                 window: Some(window),
+@@ -620,14 +627,22 @@ impl WinitApp for GlowWinitApp<'_> {
+ 
+         if let Some(running) = &self.running {
+             let mut glutin = running.glutin.borrow_mut();
+-            if let Some(viewport_id) = glutin.viewport_from_window.get(&event.window_id).copied()
+-                && let Some(viewport) = glutin.viewports.get_mut(&viewport_id)
++            let GlutinWindowContext {
++                viewports,
++                viewport_from_window,
++                accesskit_active,
++                ..
++            } = &mut *glutin;
++            accesskit_active.retain(|id| viewport_from_window.contains_key(id));
++            if let Some(viewport_id) = viewport_from_window.get(&event.window_id).copied()
++                && let Some(viewport) = viewports.get_mut(&viewport_id)
+                 && let Some(egui_winit) = &mut viewport.egui_winit
+             {
+                 return Ok(winit_integration::on_accesskit_window_event(
+                     egui_winit,
+                     event.window_id,
+                     &event.window_event,
++                    accesskit_active,
+                 ));
+             }
+         }
+@@ -1386,6 +1401,9 @@ impl GlutinWindowContext {
+             window_from_viewport,
+             focused_viewport: Some(ViewportId::ROOT),
+             texture_log: TextureLog::default(),
++            accesskit_proxy: None,
++            #[cfg(feature = "accesskit")]
++            accesskit_active: Default::default(),
+         };
+ 
+         slf.initialize_window(ViewportId::ROOT, event_loop)?;
+@@ -1422,16 +1440,22 @@ impl GlutinWindowContext {
+             .get_mut(&viewport_id)
+             .expect("viewport doesn't exist");
+ 
++        // An AccessKit adapter must be attached before a window is first shown,
++        // so a secondary window starts hidden and is shown once it has one.
++        let attach_accesskit = viewport.window.is_none()
++            && viewport_id != ViewportId::ROOT
++            && self.accesskit_proxy.is_some();
+         let window = if let Some(window) = &mut viewport.window {
+             window
+         } else {
+             log::debug!("Creating a window for viewport {viewport_id:?}");
+-            let (window, viewport_info) = create_window_for_viewport(
+-                &self.egui_ctx,
+-                &self.gl_config,
+-                &viewport.builder,
+-                event_loop,
+-            )?;
++            let builder = if attach_accesskit {
++                viewport.builder.clone().with_visible(false)
++            } else {
++                viewport.builder.clone()
++            };
++            let (window, viewport_info) =
++                create_window_for_viewport(&self.egui_ctx, &self.gl_config, &builder, event_loop)?;
+             viewport.info = viewport_info;
+             viewport.window.insert(window)
+         };
+@@ -1449,6 +1473,17 @@ impl GlutinWindowContext {
+             egui_winit.set_clipboard_shortcuts(self.clipboard_shortcuts);
+             egui_winit
+         });
++        if attach_accesskit {
++            #[cfg(feature = "accesskit")]
++            if let (Some(proxy), Some(egui_winit)) =
++                (&self.accesskit_proxy, viewport.egui_winit.as_mut())
++            {
++                egui_winit.init_accesskit(event_loop, window, proxy.clone());
++            }
++            if viewport.builder.visible.unwrap_or(true) {
++                window.set_visible(true);
++            }
++        }
+ 
+         if viewport.gl_surface.is_none() {
+             log::debug!("Creating a gl_surface for viewport {viewport_id:?}");
+diff --git a/crates/eframe/src/native/wgpu_integration.rs b/crates/eframe/src/native/wgpu_integration.rs
+index f69f3c7..65bd2ed 100644
+--- a/crates/eframe/src/native/wgpu_integration.rs
++++ b/crates/eframe/src/native/wgpu_integration.rs
+@@ -101,6 +101,12 @@ pub struct SharedState {
+ 
+     /// Set by the painter when a frame was not presented (a surface error).
+     frame_lost: Arc<core::sync::atomic::AtomicBool>,
++    /// Gives each secondary window its own AccessKit adapter. `None` without the `accesskit` feature.
++    accesskit_proxy: Option<EventLoopProxy<UserEvent>>,
++
++    /// Windows whose AccessKit adapter is active.
++    #[cfg(feature = "accesskit")]
++    accesskit_active: ahash::HashSet<WindowId>,
+ }
+ 
+ pub type Viewports = egui::OrderedViewportIdMap<Viewport>;
+@@ -176,6 +182,7 @@ impl<'app> WgpuWinitApp<'app> {
+             painter,
+             viewport_from_window,
+             clipboard_shortcuts,
++            accesskit_proxy,
+             ..
+         } = &mut *shared;
+ 
+@@ -186,6 +193,7 @@ impl<'app> WgpuWinitApp<'app> {
+                 viewport_from_window,
+                 painter,
+                 *clipboard_shortcuts,
++                accesskit_proxy.as_ref(),
+             );
+         }
+     }
+@@ -215,6 +223,7 @@ impl<'app> WgpuWinitApp<'app> {
+             viewport_from_window,
+             painter,
+             *clipboard_shortcuts,
++            None,
+         );
+     }
+ 
+@@ -400,6 +409,9 @@ impl<'app> WgpuWinitApp<'app> {
+             clipboard_shortcuts: self.native_options.clipboard_shortcuts,
+             texture_log: TextureLog::default(),
+             frame_lost,
++            accesskit_proxy: cfg!(feature = "accesskit").then(|| self.repaint_proxy.lock().clone()),
++            #[cfg(feature = "accesskit")]
++            accesskit_active: Default::default(),
+         }));
+ 
+         {
+@@ -584,8 +596,10 @@ impl WinitApp for WgpuWinitApp<'_> {
+             let SharedState {
+                 viewport_from_window,
+                 viewports,
++                accesskit_active,
+                 ..
+             } = &mut *shared_lock;
++            accesskit_active.retain(|id| viewport_from_window.contains_key(id));
+             if let Some(viewport) = viewport_from_window
+                 .get(&event.window_id)
+                 .and_then(|id| viewports.get_mut(id))
+@@ -595,6 +609,7 @@ impl WinitApp for WgpuWinitApp<'_> {
+                     egui_winit,
+                     event.window_id,
+                     &event.window_event,
++                    accesskit_active,
+                 ));
+             }
+         }
+@@ -1181,6 +1196,7 @@ impl Viewport {
+         windows_id: &mut HashMap<WindowId, ViewportId>,
+         painter: &mut egui_wgpu::winit::Painter,
+         clipboard_shortcuts: bool,
++        accesskit_proxy: Option<&EventLoopProxy<UserEvent>>,
+     ) {
+         if self.window.is_some() {
+             return; // we already have one
+@@ -1190,7 +1206,16 @@ impl Viewport {
+ 
+         let viewport_id = self.ids.this;
+ 
+-        match egui_winit::create_window(egui_ctx, event_loop, &self.builder) {
++        // An AccessKit adapter must be attached before a window is first shown,
++        // so a secondary window starts hidden and is shown once it has one.
++        let attach_accesskit = accesskit_proxy.is_some() && viewport_id != ViewportId::ROOT;
++        let builder = if attach_accesskit {
++            self.builder.clone().with_visible(false)
++        } else {
++            self.builder.clone()
++        };
++
++        match egui_winit::create_window(egui_ctx, event_loop, &builder) {
+             Ok(window) => {
+                 windows_id.insert(window.id(), viewport_id);
+                 super::viewport_hooks::with(|hooks| hooks.window_created(viewport_id, &window));
+@@ -1213,6 +1238,13 @@ impl Viewport {
+                     painter.max_texture_side(),
+                 );
+                 egui_winit.set_clipboard_shortcuts(clipboard_shortcuts);
++                #[cfg(feature = "accesskit")]
++                if let Some(proxy) = accesskit_proxy.filter(|_| attach_accesskit) {
++                    egui_winit.init_accesskit(event_loop, &window, proxy.clone());
++                }
++                if attach_accesskit && self.builder.visible.unwrap_or(true) {
++                    window.set_visible(true);
++                }
+                 self.egui_winit = Some(egui_winit);
+ 
+                 egui_winit::update_viewport_info(&mut self.info, egui_ctx, &window, true);
+@@ -1288,6 +1320,7 @@ fn render_immediate_viewport(
+             painter,
+             viewport_from_window,
+             clipboard_shortcuts,
++            accesskit_proxy,
+             ..
+         } = &mut *shared.borrow_mut();
+ 
+@@ -1307,6 +1340,7 @@ fn render_immediate_viewport(
+                     viewport_from_window,
+                     painter,
+                     *clipboard_shortcuts,
++                    accesskit_proxy.as_ref(),
+                 );
+             });
+         }
+diff --git a/crates/eframe/src/native/winit_integration.rs b/crates/eframe/src/native/winit_integration.rs
+index ac4d127..c4ecf76 100644
+--- a/crates/eframe/src/native/winit_integration.rs
++++ b/crates/eframe/src/native/winit_integration.rs
+@@ -212,14 +212,18 @@ fn note_assistive_technology(active: bool) {
+     ASSISTIVE_TECHNOLOGY.store(active, core::sync::atomic::Ordering::Relaxed);
+ }
+ 
++/// `active_windows` holds the windows whose adapter is active: AccessKit is context-global,
++/// so it is switched off only when the last of them deactivates.
+ #[cfg(feature = "accesskit")]
+ pub(crate) fn on_accesskit_window_event(
+     egui_winit: &mut egui_winit::State,
+     window_id: WindowId,
+     event: &accesskit_winit::WindowEvent,
++    active_windows: &mut ahash::HashSet<WindowId>,
+ ) -> EventResult {
+     match event {
+         accesskit_winit::WindowEvent::InitialTreeRequested => {
++            active_windows.insert(window_id);
+             egui_winit.egui_ctx().enable_accesskit();
+             note_assistive_technology(true);
+             // Because we can't provide the initial tree synchronously
+@@ -238,8 +242,11 @@ pub(crate) fn on_accesskit_window_event(
+             EventResult::RepaintNext(window_id)
+         }
+         accesskit_winit::WindowEvent::AccessibilityDeactivated => {
+-            egui_winit.egui_ctx().disable_accesskit();
+-            note_assistive_technology(false);
++            active_windows.remove(&window_id);
++            if active_windows.is_empty() {
++                egui_winit.egui_ctx().disable_accesskit();
++                note_assistive_technology(false);
++            }
+             // Disabling AccessKit support should have no visible effect,
+             // so there's no need to repaint.
+             EventResult::Wait
+-- 
+2.43.0
+

@@ -53,11 +53,30 @@ fn frame_with(h: &mut Harness<'static, PdfCraftApp>, events: Vec<egui::Event>) {
     let screen = ctx.content_rect();
     let raw = egui::RawInput { events, screen_rect: Some(screen), ..Default::default() };
     let app = h.state_mut();
-    let _ = ctx.run_ui(raw, |ui| {
+    let output = ctx.run_ui(raw, |ui| {
         let mut frame = eframe::Frame::_new_kittest();
         eframe::App::logic(app, ui.ctx(), &mut frame);
         eframe::App::ui(app, ui, &mut frame);
     });
+    discard(output);
+}
+
+/// Let go of a pass's output that no renderer draws here. Texture changes in it (a page render
+/// that finished in that pass, say) are cleared first: egui panics on dropping them unapplied,
+/// which made `one_escape_takes_one_step_across_logic_passes` fail now and then (Windows run
+/// #56).
+fn discard(mut output: egui::FullOutput) {
+    output.textures_delta.clear();
+}
+
+/// A pass driven by [`frame_with`] whose output carries texture changes is let go cleanly.
+#[test]
+fn a_pass_with_texture_changes_is_let_go_cleanly() {
+    let mut h = harness();
+    let image = egui::ColorImage::filled([4, 4], egui::Color32::RED);
+    let _texture = h.ctx.load_texture("logic-pass-test", image.clone(), egui::TextureOptions::default());
+    let _second = h.ctx.load_texture("logic-pass-test-2", image, egui::TextureOptions::default());
+    frame_with(&mut h, Vec::new());
 }
 
 /// One Escape press takes one step back, also when `logic` runs again with that pass's input

@@ -1,9 +1,11 @@
+pub mod assistive;
 pub(super) mod drag_pointer;
 pub(super) mod file_filter;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod file_watch;
 #[cfg(target_os = "macos")]
 pub(super) mod macos_association;
+pub mod monitors;
 pub mod motion;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod open_worker;

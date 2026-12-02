@@ -70,15 +70,22 @@ impl PdfCraftApp {
     pub fn new() -> Self {
         Self {
             win: WindowUi::new(),
+            windows: Default::default(),
+            drawing_window: None,
+            keep_one_window: true,
+            #[cfg(test)]
+            force_native_windows: false,
+            #[cfg(test)]
+            force_assistive: None,
+            #[cfg(test)]
+            suspended_docs: Vec::new(),
             session: Session::new(),
             status_captions_lang: None,
-            mode: Mode::AllTools,
             default_mode: Mode::AllTools,
             view_defaults: Default::default(),
             units: Default::default(),
             blank_paper: crate::paper::Paper::system(),
             date_format_draft: None,
-            mode_override: None,
             portfolio_initial: None,
             portfolio_seen: None,
             #[cfg(target_arch = "wasm32")]
@@ -134,6 +141,8 @@ impl PdfCraftApp {
             restore_last_view: true,
             last_views: Vec::new(),
             last_session: Default::default(),
+            restoring: None,
+            last_frame_cpu: None,
             quit_session: None,
             reload_changed_files: true,
             update_check_at_start: true,
@@ -220,6 +229,8 @@ impl PdfCraftApp {
             logic_without_ui: false,
             #[cfg(test)]
             panic_next: None,
+            #[cfg(test)]
+            panic_in_other_window: false,
             custom_actions: Vec::new(),
             wizard: Default::default(),
             action_run: None,
@@ -291,6 +302,7 @@ impl PdfCraftApp {
             ctx: None,
             #[cfg(not(target_arch = "wasm32"))]
             window_state: Default::default(),
+            root_settle: Default::default(),
             styled: false,
             fonts_ready: false,
             fonts_cjk: theme::CjkPreference::Default,
@@ -383,13 +395,21 @@ impl PdfCraftApp {
     /// The open documents in tab order, each once however many tabs show it (Duplicate Tab):
     /// what pickers of open documents list.
     pub fn open_documents(&self) -> Vec<DocId> {
+        // Every window's, the main window's first (TAB.WINDOW.1).
         let mut ids: Vec<DocId> = Vec::with_capacity(self.win.views.len());
-        for v in &self.win.views {
-            if !ids.contains(&v.id) {
-                ids.push(v.id);
+        for (_, ui) in self.window_uis() {
+            for v in &ui.views {
+                if !ids.contains(&v.id) {
+                    ids.push(v.id);
+                }
             }
         }
         ids
+    }
+
+    /// How many tabs show document `id`, in every window.
+    pub(crate) fn all_views_of(&self, id: DocId) -> usize {
+        self.window_uis().iter().map(|(_, ui)| ui.views.iter().filter(|v| v.id == id).count()).sum()
     }
 
     /// The tab that stands for document `id`: the active tab when it shows the document,
@@ -439,7 +459,7 @@ impl PdfCraftApp {
 
     /// Read mode and full screen hide the hotbar (the quick tools), and its tools window with it.
     pub(crate) fn hotbar_hidden(&self) -> bool {
-        self.mode == crate::Mode::Read || self.win.full_screen
+        self.win.mode == crate::Mode::Read || self.win.full_screen
     }
 
     /// The pages are covered, and no page key reaches them, a menu click's included: by a dialog or
@@ -594,9 +614,25 @@ impl eframe::App for PdfCraftApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // The last frame's CPU time, every window's passes included (they run inside this one):
+        // `ui.state`'s `frame_cpu_ms`, for measuring what several windows cost (TAB.WINDOW.1).
+        self.last_frame_cpu = frame.info().cpu_usage;
         self.begin_ui();
+        self.note_main_window(ui.ctx());
+        // A dialog open in another window holds this one (T-3).
+        let blocked = self.blocked_by_dialog();
+        if blocked {
+            ui.disable();
+        }
         self.guarded_frame(|app| app.ui_unguarded(ui));
+        if blocked {
+            self.dialog_elsewhere_notice(ui.ctx());
+        }
+        self.note_dialog_window();
+        // Every other window, each under its own guard, inside this pass (TAB.WINDOW.1 W2a).
+        let mut ctx = ui.ctx().clone();
+        self.show_other_windows(&mut ctx);
         self.end_ui();
     }
 }
@@ -610,6 +646,8 @@ impl PdfCraftApp {
         self.poll_script_dialog(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.window_state.repair(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.root_settle.keep_whole(ctx, "the first window");
         self.dialog_epoch();
         // Notices raised outside `ui` (opened files, OS events, the control channel) translate too.
         let lang = i18n::Lang::from_pref(&self.language);
@@ -834,7 +872,7 @@ impl PdfCraftApp {
         self.sync_titles(ctx);
     }
 
-    fn ui_unguarded(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn ui_unguarded(&mut self, ui: &mut egui::Ui) {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Ui);
         let ctx = ui.ctx().clone();
@@ -848,11 +886,18 @@ impl PdfCraftApp {
         }
         // Before any widget reads this frame's wheel input or draws.
         self.motion.begin_pass(&ctx, self.animation_effects);
+        // Where this window is, for tabs dragged between windows (TAB.WINDOW.1 W3).
+        self.note_frame(&ctx);
         // One-time 0.36 -> 0.37 panel persistence migration, before any panel stores or reads state.
         migrate_panel_state(ui);
+        // Once per frame, in the main window's pass, for the whole app (TAB.WINDOW.1 W2a): another
+        // window's pass draws that window and nothing app-wide.
+        let main = !self.drawing_other_window();
         // Rulers and guides follow opened, changed, saved and closed documents (OV11).
-        self.sync_doc_prefs();
-        if self.doc_prefs.changed() {
+        if main {
+            self.sync_doc_prefs();
+        }
+        if main && self.doc_prefs.changed() {
             // A frame once `auto_save_interval` has passed, for eframe to write the settings.
             ctx.request_repaint_after(std::time::Duration::from_millis(2100));
         }
@@ -869,7 +914,9 @@ impl PdfCraftApp {
         panes::frame(self);
         // Forms' scripts read Highlight fields as `app.runtimeHighlight`.
         let highlight = self.win.active.and_then(|i| self.win.views.get(i)).map_or(self.view_defaults.highlight_fields, |v| v.highlight_fields);
-        self.session.set_field_highlight(highlight);
+        if main {
+            self.session.set_field_highlight(highlight);
+        }
         self.sync_titles(&ctx);
         // The accessible window takes the same name, so a screen reader (AT-SPI on Linux, UIA on
         // Windows) can tell it apart (#4614). egui builds the root node afresh every pass.
@@ -885,14 +932,19 @@ impl PdfCraftApp {
                     }
                 }
             });
-            dialogs::show(self, &ctx);
-            // Notices too: a refused field value or a failed save must be seen in full screen.
-            self.show_progress(&ctx);
+            // The dialog shows in its own window (T-3); notices in the first one.
+            if self.dialog_here() {
+                dialogs::show(self, &ctx);
+            }
+            if main {
+                // Notices too: a refused field value or a failed save must be seen in full screen.
+                self.show_progress(&ctx);
+            }
             widgets::toast(self, &ctx);
             self.show_pending_keys(&ctx);
             self.escape_late(&ctx);
             self.finish_render_frame(&ctx);
-            if let Some(mut control) = self.control.take() {
+            if main && let Some(mut control) = self.control.take() {
                 control.finish_frame(&ctx, self);
                 self.control = Some(control);
             }
@@ -911,21 +963,26 @@ impl PdfCraftApp {
         }
         // Another mode or the Home tab puts the OCR Verify screen away, as Exit does; Correct
         // recognized text brings it back with its review as it was.
-        if self.ocr_verify.open && (self.win.active.is_none() || self.ocr_verify.shown_in.is_some_and(|m| m != self.mode)) {
+        // One OCR Verify screen for the app, in the main window (which window shows it is W2b's).
+        if main && self.ocr_verify.open && (self.win.active.is_none() || self.ocr_verify.shown_in.is_some_and(|m| m != self.win.mode)) {
             self.ocr_verify.open = false;
         }
-        self.ocr_verify.shown_in = self.ocr_verify.open.then_some(self.mode);
-        if self.ocr_verify.open {
+        if main {
+            self.ocr_verify.shown_in = self.ocr_verify.open.then_some(self.win.mode);
+        }
+        if main && self.ocr_verify.open {
             // The OCR Verify screen takes the document area (its four panes) under the window's
             // tabs, menus and toolbar, which stay (#6485); the palette, dialogs and notices
             // still show above it.
             workflows::ocr_verify::show(self, ui);
             palette::show(self, &ctx);
-            dialogs::show(self, &ctx);
+            if self.dialog_here() {
+                dialogs::show(self, &ctx);
+            }
             self.show_progress(&ctx);
             widgets::toast(self, &ctx);
             self.finish_render_frame(&ctx);
-            if let Some(mut control) = self.control.take() {
+            if main && let Some(mut control) = self.control.take() {
                 control.finish_frame(&ctx, self);
                 self.control = Some(control);
             }
@@ -940,7 +997,7 @@ impl PdfCraftApp {
         }
         let t = theme::Tokens::get(&ctx);
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.pasteboard)).show(ui, |ui| {
-            if self.mode == Mode::AllTools && self.win.all_tools_full && !hidden.window_ui {
+            if self.win.mode == Mode::AllTools && self.win.all_tools_full && !hidden.window_ui {
                 all_tools_ui::show(self, ui);
             } else {
                 match self.win.active {
@@ -952,17 +1009,25 @@ impl PdfCraftApp {
         });
         // FitWindow and CenterWindow, once the document just opened is laid out.
         self.window_preferences_frame(&ctx);
-        self.process_pending_edits();
+        if main {
+            self.process_pending_edits();
+        }
         palette::show(self, &ctx);
-        dialogs::show(self, &ctx);
-        overlay_ui::show(self, &ctx);
-        self.show_progress(&ctx);
+        // The dialog shows in its own window (T-3): the one it was opened from, or the one holding
+        // the document a question is about.
+        if self.dialog_here() {
+            dialogs::show(self, &ctx);
+        }
+        if main {
+            overlay_ui::show(self, &ctx);
+            self.show_progress(&ctx);
+        }
         widgets::toast(self, &ctx);
         self.show_pending_keys(&ctx);
         self.escape_late(&ctx);
         self.finish_render_frame(&ctx);
         // Screenshots are issued only after a settled pass that really drew the window.
-        if let Some(mut control) = self.control.take() {
+        if main && let Some(mut control) = self.control.take() {
             control.finish_frame(&ctx, self);
             self.control = Some(control);
         }
