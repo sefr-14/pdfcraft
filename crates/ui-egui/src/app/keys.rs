@@ -100,6 +100,8 @@ impl PdfCraftApp {
             // Escape closes the open menu (or leaves the bar): nothing underneath reacts.
             self.escape_reserved = true;
         }
+        // Leaving full screen is Escape's last step (`escape_late`, this fork's OV11 chain); upstream's
+        // "Esc leaves full screen" preference (#5302) is honoured there.
         if let Some(i) = self.win.active {
             if page_chords && chords {
                 self.select_all_keys(i, ctx);

@@ -15,15 +15,19 @@ impl DocView {
         if self.organize {
             return None;
         }
+        // Across pages, the corner is on the selection's first page.
+        let first = self.selection.map(|s| *s.pages().start());
         if let Some(sel) = self.selection
-            && let Some(text) = self.texts.get(&sel.page)
-            && let Some(p) = info.pages.get(sel.page)
+            && let Some(first) = first
+            && let Some(text) = self.texts.get(&first)
+            && let Some(p) = info.pages.get(first)
         {
             // The selection's bounds in view space, which View ▸ Rotate View leaves unturned: the
             // corner at the screen's top-left is a different one for each quarter turn.
-            let [x0, y0, x1, y1] = sel.rects(text).iter().fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |b, r| {
-                [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])]
-            });
+            let [x0, y0, x1, y1] =
+                sel.rects_on(first, text).iter().fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |b, r| {
+                    [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])]
+                });
             let (x, y) = match self.rotation {
                 90 => (x0, y1),
                 180 => (x1, y1),
@@ -31,7 +35,7 @@ impl DocView {
                 _ => (x0, y0),
             };
             if x.is_finite() && y.is_finite() {
-                return Some((sel.page, p.xyz_for_view(Some(x), Some(y))));
+                return Some((first, p.xyz_for_view(Some(x), Some(y))));
             }
         }
         // The page showing at the window's top edge: one that crosses it (the first, in a spread
@@ -203,6 +207,21 @@ impl DocView {
         if fx.is_some() || fy.is_some() {
             self.goto_point = Some((page, fx, fy, rel));
         }
+    }
+
+    /// Whether Esc has something on the page to close: the camera, a form field being filled (its
+    /// editor closes it), a selection or the find bar ([`shortcuts`] closes the others in that
+    /// order). Esc closes one thing at a time, so full screen leaves only on an Esc that finds none
+    /// of them (#5302): from a field, "Esc (press twice)" leaves (*Adobe Acrobat Help*, 2019,
+    /// p. 248). A search shown in the Search panel isn't on the page: full screen hides the panel,
+    /// and keeps its search.
+    pub fn escape_closes_something(&self) -> bool {
+        self.camera.is_some()
+            || self.camera_done.is_some()
+            || self.forms.focus.is_some()
+            || self.selection.is_some()
+            || self.all_text
+            || self.find.as_ref().is_some_and(|f| !f.in_panel)
     }
 
     /// Next page (`true`) or previous page. In two-page view this moves a whole spread: the other
@@ -386,7 +405,9 @@ fn zoom_shortcuts(view: &mut DocView, pressed: &impl Fn(egui::KeyboardShortcut) 
 /// Escape's step for the view itself (`PdfCraftApp::escape_step` decides when, this fork, OV11):
 /// cancel a camera snapshot, else clear the text selection (or Select All), else close the find
 /// bar. An open form field (a drop-down's or a list box's items) keeps the press, and its list
-/// closes, as in [`view_keys`]. Returns whether there was one to take.
+/// closes, as in [`view_keys`]. Returns whether there was one to take. In full screen a search
+/// shown in the Search panel isn't on the page: full screen hides the panel and keeps its search
+/// (upstream #5302, as [`DocView::escape_closes_something`] counts it).
 pub(crate) fn escape_view(view: &mut DocView, ctx: &egui::Context) -> bool {
     let form_box = view.forms.keys.filter(|(id, _)| ctx.memory(|m| m.focused()) == Some(*id));
     if view.forms.focus.is_some() && form_box.is_none() {
@@ -397,7 +418,9 @@ pub(crate) fn escape_view(view: &mut DocView, ctx: &egui::Context) -> bool {
     } else if view.selection.is_some() || view.all_text {
         view.selection = None;
         view.all_text = false;
-    } else if view.find.take().is_none() {
+    } else if view.find.as_ref().is_some_and(|f| view.presentation.is_none() || !f.in_panel) {
+        view.find = None;
+    } else {
         return false;
     }
     true

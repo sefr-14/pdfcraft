@@ -16,6 +16,8 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::ReversePages { .. }
         | Edit::InsertBlankPage { .. }
         | Edit::DuplicatePages { .. }
+        | Edit::SpawnTemplate { .. }
+        | Edit::SetTemplateHidden { .. }
         | Edit::ReplacePages { .. }
         | Edit::SetPageBox { .. }
         | Edit::SetTransition { .. }
@@ -197,6 +199,30 @@ fn note_skipped(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report
         if report.skipped.len() == 1 { "" } else { "s" },
         if report.skipped.len() == 1 { "it" } else { "them" },
         shown.join("; ")
+    ));
+}
+
+/// Up to the first five of `names`, quoted and joined, then how many more there are.
+fn listed_names(names: &[String]) -> String {
+    let shown: Vec<String> = names.iter().take(5).map(|n| format!("\"{}\"", skipped_text(n))).collect();
+    match names.len().saturating_sub(shown.len()) {
+        0 => shown.join(", "),
+        more => format!("{}; and {more} more", shown.join(", ")),
+    }
+}
+
+/// What a form-data import took from a file that also gave values the form refused (a value its
+/// field can't hold, such as an option it doesn't list): the repair log names the fields, so a
+/// partial import is said, not slipped in.
+fn note_rejected(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report) {
+    if report.rejected.is_empty() {
+        return;
+    }
+    let count = report.rejected.len();
+    doc.note_repair(format!(
+        "imported form data without the value{} the form refused for {}",
+        if count == 1 { "" } else { "s" },
+        listed_names(&report.rejected)
     ));
 }
 
@@ -528,6 +554,24 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
     }
 }
 
+/// This fork (BOOKMARK.1): which way `Edit::ShiftBookmarks` moves the bookmarks (outside
+/// `run_edit`, which stays within clippy's complexity bound).
+fn bookmark_shift(outdent: bool) -> pdfcraft_organize::Shift {
+    if outdent { pdfcraft_organize::Shift::Out } else { pdfcraft_organize::Shift::In }
+}
+
+/// This fork (COMMENTS.1b): delete several comments as one edit, as `comment_delete_many`'s dry run
+/// planned them (a helper of its own, so `run_edit` stays within clippy's complexity bound).
+fn delete_comments(doc: &mut pdfcraft_cos::Document, targets: &[pdfcraft_annot::DeleteTarget]) -> Result<(), EditError> {
+    let (plan, set) = crate::comments::plan_comment_deletion(doc, targets)?;
+    let done = pdfcraft_annot::delete_annotations(doc, &plan.roots)?;
+    // The dry run and the deletion work from the same roots on the same document.
+    if done != set {
+        return Err(EditError::Invalid("the comments to delete changed while they were deleted".into()));
+    }
+    Ok(())
+}
+
 /// Perform an edit on a working copy (the caller discards it on error).
 pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
     match edit {
@@ -550,6 +594,10 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             }
             pdfcraft_organize::duplicate_pages(doc, pages, *at)?
         }
+        Edit::SpawnTemplate { name, at, rename } => {
+            pdfcraft_organize::spawn_template(doc, name, *at, *rename)?;
+        }
+        Edit::SetTemplateHidden { name, hidden } => pdfcraft_organize::set_template_hidden(doc, name, *hidden)?,
         Edit::ReplacePages { pages, name, bytes, src_pages } => {
             let src = crate::sources::open_source_into(name, bytes, doc)?;
             pdfcraft_organize::replace_pages(doc, pages, &src, src_pages)?;
@@ -577,8 +625,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_organize::move_bookmark(doc, from, to_parent, *index)?;
         }
         Edit::ShiftBookmarks { paths, outdent } => {
-            let shift = if *outdent { pdfcraft_organize::Shift::Out } else { pdfcraft_organize::Shift::In };
-            pdfcraft_organize::shift_bookmarks(doc, paths, shift)?;
+            pdfcraft_organize::shift_bookmarks(doc, paths, bookmark_shift(*outdent))?;
         }
         Edit::MoveBookmarks { paths, to_parent, index } => {
             pdfcraft_organize::move_bookmarks(doc, paths, to_parent, *index)?;
@@ -592,7 +639,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::BookmarksFromStructure => {
             let entries: Vec<_> = pdfcraft_a11y::headings(doc)
                 .into_iter()
-                .map(|h| pdfcraft_organize::OutlineEntry { level: h.level, title: h.title, page: h.page, element: h.obj, top: None })
+                .map(|h| pdfcraft_organize::OutlineEntry { level: h.level, title: h.title, page: h.page, element: h.obj, left: None, top: None })
                 .collect();
             pdfcraft_organize::add_bookmark_tree(doc, "Untitled", &entries)?;
         }
@@ -667,14 +714,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_annot::add_3d_model(doc, &new, &cx.meta())?;
         }
         Edit::DeleteAnnotation { page, index } => pdfcraft_annot::delete_annotation(doc, *page, *index)?,
-        Edit::DeleteAnnotations { targets } => {
-            let (plan, set) = crate::comments::plan_comment_deletion(doc, targets)?;
-            let done = pdfcraft_annot::delete_annotations(doc, &plan.roots)?;
-            // The dry run and the deletion work from the same roots on the same document.
-            if done != set {
-                return Err(EditError::Invalid("the comments to delete changed while they were deleted".into()));
-            }
-        }
+        Edit::DeleteAnnotations { targets } => delete_comments(doc, targets)?,
         Edit::SetAnnotationContents { page, index, text } => pdfcraft_annot::set_contents(doc, *page, *index, text, &cx.meta())?,
         Edit::ReplyToAnnotation { page, index, text, author } => {
             pdfcraft_annot::add_reply(doc, *page, *index, text, author, &cx.meta())?;
@@ -1082,7 +1122,14 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                     let mut data = doc.clone();
                     match pdfcraft_xfdf::import(&mut data, bytes) {
                         Ok(report) => {
+                            // The importer hands back what the form refused. When that is all the
+                            // file gave, nothing was imported: say so, and leave the document
+                            // (and its Undo and Redo) as it was.
+                            if report.fields == 0 && report.comments == 0 && !report.rejected.is_empty() {
+                                return Err(pdfcraft_xfdf::DataError::Refused(listed_names(&report.rejected)).into());
+                            }
                             note_skipped(&mut data, &report);
+                            note_rejected(&mut data, &report);
                             *doc = data;
                         }
                         Err(e) if bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-") => match comment_source(bytes) {
@@ -1144,7 +1191,13 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 encrypt_metadata: p.encrypt_metadata,
                 seed,
             };
-            doc.set_encryption(&params).map_err(|e| EditError::Protection(e.to_string()))?;
+            // RC4-40 and RC4-128 are refused by `set_encryption` (RFC 7465); the legacy
+            // entry point is only for a file that must stay readable by a reader without AES.
+            if params.algorithm.is_legacy() {
+                doc.set_encryption_legacy(&params).map_err(|e| EditError::Protection(e.to_string()))?;
+            } else {
+                doc.set_encryption(&params).map_err(|e| EditError::Protection(e.to_string()))?;
+            }
         }
         Edit::RemoveProtection => {
             if doc.output_handler().is_none() {

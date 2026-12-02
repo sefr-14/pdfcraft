@@ -333,7 +333,13 @@ fn native_script_prompt_uses_the_german_catalog_when_available() {
     h.state_mut().run_button_script(id, "hello", "app.response({cQuestion:'Test',bPassword:true});");
     wait_for(&mut h, heading);
     assert!(h.query_by_label("Dokument: form.pdf").is_some());
-    assert!(h.query_by_label("Diese Aufforderung stammt aus dem Dokument und wird von dessen Skript angezeigt. Gib ein Passwort nur ein, wenn du diesem Dokument vertraust.").is_some());
+    // The warning in the catalog's words, which translators may reword, and never the English.
+    // This fork (BRAND.1): the dialog names PDF Overlay, and `build.rs` gives that row the
+    // translation of upstream's PdfCraft one with the name changed (SYNC.18a: the pinned catalog now
+    // translates it, so this check runs).
+    let warning = "This request comes from the document, not PDF Overlay. Only enter a password if you trust this document.";
+    assert_ne!(tr(german, warning), warning, "the German catalog translates the password warning");
+    assert!(h.query_by_label(tr(german, warning)).is_some());
 }
 
 #[test]
@@ -643,13 +649,8 @@ fn clicking_duplicate_image_buttons_imports_only_into_the_clicked_field() {
     let dir = std::env::temp_dir().join(format!("pdfcraft-exact-image-click-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("synthetic.png");
-    let mut png = vec![];
-    {
-        let mut encoder = png::Encoder::new(&mut png, 2, 2);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.write_header().unwrap().write_image_data(&[120u8; 12]).unwrap();
-    }
+    let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, vec![120u8; 12]).unwrap();
+    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
     std::fs::write(&path, png).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
         let mut app = PdfCraftApp::new();

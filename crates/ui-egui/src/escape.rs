@@ -15,7 +15,8 @@
 //! 3. The view's own state: a camera snapshot, else the text selection, else the find bar.
 //! 4. A measuring tool with nothing left to cancel gives way to Select.
 //! 5. Late in the frame, if nothing took the press: comment tools' own steps run where they always
-//!    have (they consume now too), and only then does full screen end ([`PdfCraftApp::escape_late`]).
+//!    have (they consume now too), and only then does full screen end ([`PdfCraftApp::escape_late`]),
+//!    unless upstream's "Esc leaves full screen" preference is off (#5302).
 //!
 //! Only the active view takes part: an inactive tile's measurement is left as it is.
 
@@ -101,7 +102,9 @@ impl PdfCraftApp {
     /// press. Also notes which widget has the keyboard, for the next frame's first step (egui lets
     /// go of a focused field on Escape before the app sees the press).
     pub(crate) fn escape_late(&mut self, ctx: &egui::Context) {
+        // Upstream's preference (#5302): with "Esc leaves full screen" off, only ⌘L / Ctrl+L leaves it.
         if self.win.full_screen
+            && self.full_screen_escape_exits
             && !self.escape_reserved
             && self.combine_tab.preview.is_none()
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))

@@ -2,7 +2,7 @@
 
 PDF Overlay ([sefr-14/pdfcraft](https://github.com/sefr-14/pdfcraft)) is an unofficial fork of
 [PdfCraft](https://github.com/storytold/pdfcraft) by the ArtCraft team, based on upstream release
-`v0.15.0` (`75360d1`) and since kept up to `v0.21.1` (`b503b2e6`, SYNC.17). This page summarizes what the fork adds and changes, by area. The Git history
+`v0.15.0` (`75360d1`) and since kept up to `v0.22.0` (`ac140f80`, SYNC.18a). This page summarizes what the fork adds and changes, by area. The Git history
 is the detailed record of every change, and upstream files the fork has changed say so in a line
 near their top (see the fork section of [NOTICE](NOTICE)). The README's
 [About this fork](README.md#about-this-fork) describes each feature in full.
@@ -18,7 +18,7 @@ notice requirement.
 | Duplicate Tab | A second tab on the same document, navigated independently. Since SYNC.17 upstream's split view (two panes, one document shown twice) works beside it: a view has one key whichever made it, one refresh brings a document's other views up to date, and closing one of a document's views puts the typing it holds into the document rather than asking or dropping it (upstream asks) | `crates/ui-egui`, `panes.rs` |
 | Tab View and Tile View | All open tabs side by side; navigation follows the pointer | `crates/ui-egui` |
 | Several windows (TAB.WINDOW.1 W2–W4, a preview, off by default) | Window › Move Tab to New Window, Move Tab to Window, Merge All Windows and Close Window, off by default behind Preferences › "Keep all documents in one window", and not on macOS. One process and one set of documents: a tab moves as it is, unsaved work is asked about only for a document's last view, closing the first window hands its place to another, a dialog holds the other windows. Each window has its own input, shortcuts and file dialogs; the control channel drives them (`ui.windows`, `ui.window.*`). Tabs drag between windows (W3): onto another window's tab bar at the marker, or onto the desktop for a new window under the pointer; over another window's pages nothing happens, and Escape cancels. With "Reopen the files…" on, the arrangement comes back at start: each window's tabs in order, its active tab and its place on a monitor that is there (W4). While an assistive technology is in use (as the platform reports it), every document is kept in one window and windows already open are gathered (PRD §5); each window has its own accessibility tree. New and restored windows are kept whole inside the monitor's usable area, title bar and borders included | `crates/ui-egui/src/multi_window.rs` (new), `window_ui.rs` (new), `platform/monitors.rs` (new), `platform/assistive.rs` (new), `vendor/eframe` (patch) |
-| Thin lines | View › Page display › Thin lines (also Page display in the view menu) draws every stroke one device pixel wide | `vendor/hayro` (patch), `crates/render`, `crates/ui-egui` |
+| Thin lines | View › Page display › Thin lines (also Page display in the view menu) draws every stroke one device pixel wide. Since SYNC.18a hayro comes from craft-libs and this fork vendors that copy with its patch (a `hayro::with_thin_lines` scope) | `vendor/hayro` (patch), `crates/render`, `crates/ui-egui` |
 | Measuring drawings | Engineering units (feet and inches), calibration, snapping, measurements kept as annotations; the drawing scale as one equation (Drawing distance = Actual distance), with Metric (1:1 to 1:5000) and Imperial (12" = 1'-0" to 1" = 400'-0") common scales saved as a plan writes them (MEASURE.1, MEASURE.2); Apply scale drawn as the panel's primary action, in the accent with white text (MEASURE.UI.1) | `crates/measure`, `crates/automation`, `crates/ui-egui/src/tools/measure_ui.rs` |
 | Rulers and guides | Rulers along the page view and guides on the pages, remembered per PDF; View › Page display › Rulers and Guides | `crates/ui-egui/src/rulers.rs`, `guides.rs` |
 | Drawing and Find (OV12) | Shift keeps drawn lines level or plumb (upstream's `held` since SYNC.16); Find's Next, Previous and a Search panel result move the view only for a match outside the middle half of the view, then centre it with upstream's step (#3530, since SYNC.17) | `crates/ui-egui` |
@@ -49,13 +49,13 @@ notice requirement.
 | egui and eframe are vendored at the pinned storytold/egui revision with the five reviewed patches several windows need, kept vendored by the owner's decision (no upstream submission): egui's image and texture loaders count rounds over windows; eframe gains `native_window` (file dialogs owned by the window that asked), no repaint of a secondary window's unchanged frame, `assistive_technology_active` (the platform's accessibility signal), and an AccessKit adapter for every secondary window. Patch files and review records are in `vendor/patches/` | `vendor/egui` (new), `vendor/eframe` (new), `vendor/patches/` (new), `vendor/README.md`, `Cargo.toml` |
 | GitHub pull requests are bridged to the authoritative Forgejo repository, and upstream is trial-merged daily for review | `.github/workflows/forgejo-*.yml`, `scripts/automation` (new) |
 | Upstream workflows the fork doesn't use are removed or run only on demand | `.github/workflows/` |
-| Upstream releases come in by true merge of the release tag (`v0.15.0` in SYNC.13, `v0.18.0` in SYNC.15, `v0.21.1` in SYNC.17, resolved against `v0.18.0` as the base; SYNC.16's `v0.19.0` merge was not taken, and SYNC.17 carries its fixes forward); the SYNC.12 and SYNC.14 backports are part of them | see the Git history |
+| Upstream releases come in by true merge of the release tag (`v0.15.0` in SYNC.13, `v0.18.0` in SYNC.15, `v0.21.1` in SYNC.17, resolved against `v0.18.0` as the base; SYNC.16's `v0.19.0` merge was not taken, and SYNC.17 carries its fixes forward; `v0.22.0` in SYNC.18a, resolved against `v0.21.1`); the SYNC.12 and SYNC.14 backports are part of them | see the Git history |
 | Between releases, selected upstream fixes come in by `cherry-pick -x` or a manual port that names its upstream commit (SYNC.12; SYNC.14 from upstream main `f47618f5`, listed in the ROADMAP log) | see the Git history |
 | Upstream's Windows installer-policy check (`packaging-lint.yml`) runs only in upstream's repository: the fork ships a portable zip, not an MSI | `.github/workflows/packaging-lint.yml` |
 
-## Upstream features beside the fork's (SYNC.17)
+## Upstream features beside the fork's (SYNC.17, SYNC.18a)
 
-| Upstream (v0.21.1) | The fork's | How they work together |
+| Upstream (v0.21.1, v0.22.0) | The fork's | How they work together |
 |---|---|---|
 | Split view (`view.split`, two panes, one document shown twice) | Duplicate Tab and Tile View (OV7) | Both stay. A view has one key (`DocView::key`); the fork's refresh keeps every other view of a document current; Tile View draws the tiles, split view its panes. Closing one of a document's views commits its typing; ending split view keeps a view with typing as a tab |
 | Find centres every match (#3530) | OV12 Find centring | One handler: upstream's step, which runs only when the match isn't already in the middle half of the view |
@@ -63,6 +63,9 @@ notice requirement.
 | The hotbar's default in the left margin | SYNC.15's bottom-right default | Upstream's for new installations; a hotbar a user already has stays where it is; Hand stays on P (KEY.1) |
 | Reduce File Size asks where first | COMPRESS.1 (the result becomes the document) | Both: asked first, saved as COMPRESS.1 saves, asked again where it can't be written |
 | ICU4X line breaking (Unicode-3.0) | The licence allowlist | Unicode-3.0 allowed (owner's approval), its notice in NOTICE and its licence text in the Windows zip |
+| Imported compound and fractional number formats (#7115, v0.22.0) | Feet and inches scales (OV10, MEASURE.1/.2) | Both (SYNC.18a): a scale the fork writes in feet and inches reads back as such, editable and labelled `12'-5 3/8"`; every other compound, fractional or cut-off format reads as upstream's imported `formats`, labelled as the file says |
+| "Esc leaves full screen" preference; Esc closes the find bar before full screen (#5302, v0.22.0) | OV11's one-step Escape | OV11's chain alone, whose last step (leaving full screen) honours upstream's preference (SYNC.18a) |
+| hayro from craft-libs (v0.22.0) | Thin lines (OV9), luminosity soft masks (overlay step 3) | craft-libs' hayro at the pinned revision, vendored with the fork's patch; Thin lines is a `hayro::with_thin_lines` scope around craft-pdf's renderer (SYNC.18a) |
 
 ## COMMENTS.1 fallback (inactive)
 

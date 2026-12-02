@@ -233,18 +233,27 @@ fn a_second_click_on_the_first_point_says_to_click_another() {
 fn a_drawing_scale_that_cant_be_read_is_explained_and_feet_and_inches_are_read() {
     let fraction =
         "/Subtype /RL /R (1 in = 1 in) /X [<< /U (in) /C 0.0138889 /D 16 /F /F >>] /D [<< /U (in) /C 1 /D 16 /F /F >>] /A [<< /U (sq in) /C 1 >>]";
-    for (name, measure) in [("fractional inches", fraction), ("geospatial", "/Subtype /GEO")] {
-        let (mut h, id) = harness(with_scale(measure));
-        tool(&mut h, Tool::Distance);
-        click_at(&mut h, 0, 100.0, 100.0);
-        assert_eq!((kept(&h, id), h.state().win.views[0].measure.points.len()), (0, 0), "{name}");
-        assert!(says(&h, "drawing scale PDF Overlay can't read"), "{name}: nothing said");
-        // Calibrating sets a scale: it isn't stopped by the one it replaces.
-        tool(&mut h, Tool::Calibrate);
-        click_at(&mut h, 0, 100.0, 100.0);
-        click_at(&mut h, 0, 300.0, 100.0);
-        assert!((drawing_pt(&h) - 200.0).abs() < 1.0, "{name}");
-    }
+    // Since SYNC.18a (upstream #7115) fractional inches are read: the measurement is kept and
+    // labelled as the file says, in sixteenths of an inch (200 pt is 2.78 in, 2 3/4 in).
+    let (mut h, id) = harness(with_scale(fraction));
+    tool(&mut h, Tool::Distance);
+    click_at(&mut h, 0, 100.0, 100.0);
+    click_at(&mut h, 0, 300.0, 100.0);
+    let label = listing(&h, id).measurements.first().map(|m| m.reading.label.clone());
+    assert!(label.as_deref().is_some_and(|l| l.contains("2 3/4") && l.contains("in")), "fractional inches: {label:?}");
+    assert!(!says(&h, "drawing scale PDF Overlay can't read"), "fractional inches are read");
+    // A scale that still can't be read: geospatial.
+    let (name, measure) = ("geospatial", "/Subtype /GEO");
+    let (mut h, id) = harness(with_scale(measure));
+    tool(&mut h, Tool::Distance);
+    click_at(&mut h, 0, 100.0, 100.0);
+    assert_eq!((kept(&h, id), h.state().win.views[0].measure.points.len()), (0, 0), "{name}");
+    assert!(says(&h, "drawing scale PDF Overlay can't read"), "{name}: nothing said");
+    // Calibrating sets a scale: it isn't stopped by the one it replaces.
+    tool(&mut h, Tool::Calibrate);
+    click_at(&mut h, 0, 100.0, 100.0);
+    click_at(&mut h, 0, 300.0, 100.0);
+    assert!((drawing_pt(&h) - 200.0).abs() < 1.0, "{name}");
     // An Acrobat-style architectural scale, 1 in = 4 ft, in feet and inches.
     let (mut h, id) = harness(with_scale(
         "/Subtype /RL /R (1 in = 4 ft) /X [<< /U (ft) /C 0.0555556 /D 1 /F /D >> << /U (in) /C 12 /D 8 /F /F >>] \
