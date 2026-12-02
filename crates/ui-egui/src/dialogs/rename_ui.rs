@@ -52,7 +52,7 @@ impl PdfCraftApp {
             return;
         }
         let Some(draft) = self.rename_returned.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() else { return };
-        if self.win.views.iter().any(|v| v.id == draft.id) {
+        if self.views.iter().any(|v| v.id == draft.id) {
             self.rename_draft = Some(draft);
             self.dialog = Some(Dialog::RenameFile);
         }
@@ -70,7 +70,7 @@ impl PdfCraftApp {
     /// The dialog's Rename (or Save and Rename).
     pub(crate) fn rename_with_draft(&mut self) {
         let Some(draft) = self.rename_draft.take() else { return };
-        let Some(index) = self.win.views.iter().position(|v| v.id == draft.id) else { return };
+        let Some(index) = self.views.iter().position(|v| v.id == draft.id) else { return };
         if self.has_unsaved_work(index) {
             // Saved in place first; the rename follows only if the save went through.
             let mut pending = Pending { draft: Some(draft), back: self.rename_returned.clone() };
@@ -93,7 +93,7 @@ impl PdfCraftApp {
                     recent.path = new.clone();
                     recent.name = name.clone();
                 }
-                for closed in self.win.closed_tabs.iter_mut().filter(|p| **p == old) {
+                for closed in self.closed_tabs.iter_mut().filter(|p| **p == old) {
                     *closed = new.clone();
                 }
                 // The renamed file is the version the document came from: not a change on disk.
@@ -115,7 +115,7 @@ pub(crate) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> (bool, bool) {
     let (mut close, mut go) = (false, false);
     let Some(doc_id) = app.rename_draft.as_ref().map(|d| d.id) else { return (true, false) };
     let Some((path, current)) = app.session.get(doc_id).and_then(|d| d.path.clone().map(|p| (p, d.name.clone()))) else { return (true, false) };
-    let unsaved = app.win.views.iter().position(|v| v.id == doc_id).is_some_and(|i| app.has_unsaved_work(i));
+    let unsaved = app.views.iter().position(|v| v.id == doc_id).is_some_and(|i| app.has_unsaved_work(i));
     let Some(draft) = app.rename_draft.as_mut() else { return (true, false) };
     let heading = ui.label(egui::RichText::new(crate::i18n::fmt(tl!("Rename “{name}”"), &[("name", &current)])).font(theme::semibold(18.0)));
     ui.add_space(8.0);
@@ -211,7 +211,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("taken.pdf"), b"other").unwrap();
         let mut h = harness(&dir);
-        let id = h.state().win.views[0].id;
+        let id = h.state().views[0].id;
         open_rename(&mut h, "first.pdf");
         assert_eq!(h.state().rename_draft.as_ref().unwrap().name, "first", "the name opens without its extension");
         // Refusals show under the field and keep Rename disabled.
@@ -225,8 +225,8 @@ mod tests {
         h.get_by_label("Rename").click();
         h.run_steps(4);
         assert!(dir.join("Budget 2026.pdf").exists() && !dir.join("first.pdf").exists());
-        assert_eq!(h.state().win.views.len(), 1, "the tab stays");
-        assert_eq!(h.state().win.views[0].id, id);
+        assert_eq!(h.state().views.len(), 1, "the tab stays");
+        assert_eq!(h.state().views[0].id, id);
         let doc = h.state().session.get(id).unwrap();
         assert_eq!(doc.name, "Budget 2026.pdf");
         assert!(h.state().recent.iter().any(|r| r.name == "Budget 2026.pdf" && r.path.ends_with("Budget 2026.pdf")));
@@ -241,7 +241,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut h = harness(&dir);
-        let id = h.state().win.views[0].id;
+        let id = h.state().views[0].id;
         h.state_mut().apply_edit(pdfcraft_engine::Edit::SetInfo { key: "Title".into(), value: "Saved first".into() });
         h.run_steps(3);
         assert!(h.state().session.get(id).unwrap().dirty);
@@ -265,7 +265,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut h = harness(&dir);
-        let id = h.state().win.views[0].id;
+        let id = h.state().views[0].id;
         h.state_mut().apply_edit(pdfcraft_engine::Edit::SetInfo { key: "Title".into(), value: "Unsaved".into() });
         h.run_steps(3);
         open_rename(&mut h, "first.pdf (edited)");

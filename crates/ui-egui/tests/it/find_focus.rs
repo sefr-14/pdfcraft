@@ -20,21 +20,21 @@ fn harness() -> Harness<'static, PdfCraftApp> {
 }
 
 fn query(h: &Harness<'static, PdfCraftApp>) -> String {
-    h.state().win.views[0].find.as_ref().unwrap().query.clone()
+    h.state().views[0].find.as_ref().unwrap().query.clone()
 }
 
 #[test]
 fn find_selects_the_query_when_the_field_takes_the_keyboard() {
     let mut h = harness();
-    h.state_mut().win.views[0].open_find();
+    h.state_mut().views[0].open_find();
     h.run_steps(2);
     h.event(egui::Event::Text("cat".into()));
     h.run_steps(2);
-    let id = h.state().win.views[0].find_input_id();
+    let id = h.state().views[0].find_input_id();
     h.ctx.memory_mut(|m| m.surrender_focus(id));
     h.run_steps(2);
 
-    h.state_mut().win.views[0].open_find();
+    h.state_mut().views[0].open_find();
     h.run_steps(2);
     assert!(h.ctx.memory(|m| m.has_focus(id)));
     h.event(egui::Event::Text("dog".into()));
@@ -47,7 +47,7 @@ type Open = dyn Fn(&mut Harness<'static, PdfCraftApp>);
 /// The find bar (⌘F) and the Search panel (Advanced Search) share the focus request.
 fn fields() -> [(&'static str, Box<Open>); 2] {
     [
-        ("find bar", Box::new(|h| h.state_mut().win.views[0].open_find())),
+        ("find bar", Box::new(|h| h.state_mut().views[0].open_find())),
         ("Search panel", Box::new(|h| assert!(h.state_mut().execute("edit.advanced_search")))),
     ]
 }

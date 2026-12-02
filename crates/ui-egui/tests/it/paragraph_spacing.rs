@@ -42,7 +42,7 @@ fn editing() -> Harness<'static, PdfCraftApp> {
     h.run_steps(4);
     assert!(h.state_mut().execute("edit.edit_text"));
     h.run_steps(2);
-    let r = h.state().win.views[0].page_screen_rect(0).expect("on screen");
+    let r = h.state().views[0].page_screen_rect(0).expect("on screen");
     let at = egui::pos2(r.left() + 40.0 / 200.0 * r.width(), r.top() + (300.0 - 158.0) / 300.0 * r.height());
     h.hover_at(at);
     h.run_steps(1);
@@ -50,12 +50,12 @@ fn editing() -> Harness<'static, PdfCraftApp> {
     h.run_steps(1);
     h.drop_at(at);
     h.run_steps(3);
-    assert!(h.state().win.views[0].line_editor.is_some());
+    assert!(h.state().views[0].line_editor.is_some());
     h
 }
 
 fn paragraph_spacing(h: &Harness<'static, PdfCraftApp>) -> Option<f64> {
-    h.state().win.views[0].line_editor.as_ref().map(|e| e.extras.paragraph_spacing)
+    h.state().views[0].line_editor.as_ref().map(|e| e.extras.paragraph_spacing)
 }
 
 /// The row is a working field, not a placeholder: a value typed in it becomes the paragraph's
@@ -75,5 +75,5 @@ fn the_paragraph_spacing_field_edits_the_paragraph() {
     h.run_steps(4);
     assert_eq!(paragraph_spacing(&h), Some(12.0));
     let s = h.state();
-    assert_eq!(s.session.get(s.win.views[0].id).unwrap().can_undo(), Some("Edit text"));
+    assert_eq!(s.session.get(s.views[0].id).unwrap().can_undo(), Some("Edit text"));
 }
