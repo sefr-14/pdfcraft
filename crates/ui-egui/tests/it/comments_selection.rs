@@ -116,16 +116,17 @@ fn texts(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
     h.state().session.get(id).unwrap().info.annotations.iter().filter_map(|a| a.contents.clone()).collect()
 }
 
-/// Click the card whose text is `text` on its header row (its author), which takes clicks on
-/// every card, the active one included (whose text and reply box are its own widgets).
+/// The card whose text is `text`: upstream's Comments panel draws each card as a tree row named
+/// "<author>: <text>" (a reply as a group inside its card's row).
+fn card_label(text: &str) -> String {
+    format!("Ada: {text}")
+}
+
+/// Click the card whose text is `text` on its row, which takes clicks on every card, the active
+/// one included (kittest clicks the row's accessibility action, with `modifiers` held).
 fn click(h: &mut Harness<'static, PdfCraftApp>, text: &str, modifiers: Modifiers) {
-    let body = h.get_by_label(text).rect();
-    let author = h
-        .query_all_by_label("Ada")
-        .filter(|n| n.rect().bottom() <= body.top() + 1.0 && (n.rect().left() - body.left()).abs() < 60.0)
-        .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
-        .unwrap_or_else(|| panic!("the header of {text:?}"));
-    author.click_modifiers(modifiers);
+    let label = card_label(text);
+    h.get_by_role_and_label(egui::accesskit::Role::TreeItem, &label).click_modifiers(modifiers);
     h.run_steps(3);
 }
 
@@ -168,15 +169,15 @@ fn collapse_and_expand_selected_fold_the_selected_cards_page_groups() {
     let mut folded = h.state().views[0].session.comments.panel.collapsed_pages.clone();
     folded.sort_unstable();
     assert_eq!(folded, [0, 1, 2], "pages 1-3, each once");
-    assert!(h.query_by_label("Card B").is_none(), "an unselected card on a folded page is hidden too");
-    h.get_by_label("Card E");
+    assert!(h.query_by_label(&card_label("Card B")).is_none(), "an unselected card on a folded page is hidden too");
+    h.get_by_label(&card_label("Card E"));
     assert_eq!(group(&h), ["Card A", "Card C", "Card D"], "the selection stays");
     // Expand selected, from the panel's "…" menu.
     h.get_by_label("More options").click();
     h.run_steps(2);
     pick(&mut h, "Expand selected");
     assert!(h.state().views[0].session.comments.panel.collapsed_pages.is_empty());
-    h.get_by_label("Card B");
+    h.get_by_label(&card_label("Card B"));
     // Not sorted by page: no page groups, so both are disabled.
     h.state_mut().views[0].session.comments.panel.sort = craft::review::CommentSort::Author;
     h.run_steps(2);
@@ -190,7 +191,7 @@ fn collapse_and_expand_selected_fold_the_selected_cards_page_groups() {
 fn a_reply_selects_its_card() {
     let mut h = harness(cards());
     click(&mut h, "Card A", Modifiers::NONE);
-    h.get_by_label("Reply b1").click_modifiers(Modifiers::COMMAND);
+    h.get_by_label(&card_label("Reply b1")).click_modifiers(Modifiers::COMMAND);
     h.run_steps(3);
     assert_eq!(group(&h), ["Card A", "Card B"], "a click on a reply is a click on its card");
 }
@@ -202,9 +203,9 @@ fn a_shift_range_covers_cards_out_of_view() {
     let mut h = harness(pdf(150, &annots));
     click(&mut h, "Card 1", Modifiers::NONE);
     // Scroll the panel down until card 60 shows.
-    let at: Pos2 = h.get_by_label("Card 1").rect().center();
+    let at: Pos2 = h.get_by_label(&card_label("Card 1")).rect().center();
     for _ in 0..200 {
-        if h.query_by_label("Card 60").is_some() {
+        if h.query_by_label(&card_label("Card 60")).is_some() {
             break;
         }
         h.hover_at(at);
@@ -218,7 +219,7 @@ fn a_shift_range_covers_cards_out_of_view() {
         h.run_steps(2);
     }
     // Card 1 is the active card, which is always drawn; the cards between are not.
-    assert!(h.query_by_label("Card 30").is_none(), "card 30 is out of view, not drawn");
+    assert!(h.query_by_label(&card_label("Card 30")).is_none(), "card 30 is out of view, not drawn");
     click(&mut h, "Card 60", Modifiers::SHIFT);
     assert_eq!(group(&h).len(), 60);
 }
@@ -336,10 +337,10 @@ fn a_cards_copy_comment_selects_that_card_alone() {
     click(&mut h, "Card A", Modifiers::NONE);
     click(&mut h, "Card C", Modifiers::COMMAND);
     // Card C's own "More" button: the one on the header row just above its text.
-    let body = h.get_by_label("Card C").rect();
+    let body = h.get_by_label(&card_label("Card C")).rect();
     let more = h
         .query_all_by_label("More")
-        .filter(|n| n.rect().bottom() <= body.top() + 1.0)
+        .filter(|n| body.contains_rect(n.rect()))
         .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
         .expect("Card C's More button");
     more.click();

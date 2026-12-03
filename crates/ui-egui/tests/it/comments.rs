@@ -5444,6 +5444,20 @@ fn shift(h: &mut Harness<'static, PdfCraftApp>, held: bool) {
     h.run_steps(1);
 }
 
+/// A click on a page point while Shift is held, the press and release carrying it as a real
+/// mouse's do (egui-winit fills in the held modifiers; kittest's `drag_at` sends none). The
+/// framework reads a vertex's Shift from its press.
+fn shift_click_pt(h: &mut Harness<'static, PdfCraftApp>, p: (f32, f32)) {
+    let p = at(h, p.0, p.1);
+    h.hover_at(p);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::SHIFT });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+}
+
 /// The newest annotation (the highest index: the list is in paint order).
 fn newest(h: &Harness<'static, PdfCraftApp>) -> Annotation {
     comments(h).into_iter().max_by_key(|a| a.index).expect("an annotation")
@@ -5552,14 +5566,14 @@ fn shift_follows_the_page_as_it_is_shown() {
 
 /// OV12: connected lines, polygons and clouds hold each new vertex level or plumb with the last
 /// while Shift is held; the first vertex is where it is clicked, and a polygon still closes on
-/// its first vertex. Rectangles keep their free drag.
+/// its first vertex. Rectangles are upstream's: Shift squares them (since v0.23.2).
 #[test]
 fn shift_holds_each_new_vertex_of_connected_lines_and_polygons() {
     let mut h = harness(|app| app.set_option(&egui::Context::default(), "quick", "polyline").unwrap());
     click_pt(&mut h, (20.0, 150.0));
     shift(&mut h, true);
-    click_pt(&mut h, (100.0, 140.0));
-    click_pt(&mut h, (110.0, 60.0));
+    shift_click_pt(&mut h, (100.0, 140.0));
+    shift_click_pt(&mut h, (110.0, 60.0));
     shift(&mut h, false);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
@@ -5571,7 +5585,7 @@ fn shift_holds_each_new_vertex_of_connected_lines_and_polygons() {
     h.state_mut().set_option(&egui::Context::default(), "quick", "polygon").unwrap();
     shift(&mut h, true);
     for p in [(160.0, 40.0), (260.0, 45.0), (255.0, 120.0), (160.0, 40.0)] {
-        click_pt(&mut h, p);
+        shift_click_pt(&mut h, p);
     }
     shift(&mut h, false);
     let polygon = comments(&h).into_iter().find(|a| a.subtype == "Polygon").expect("closed on its first vertex");
@@ -5581,7 +5595,7 @@ fn shift_holds_each_new_vertex_of_connected_lines_and_polygons() {
     h.state_mut().set_option(&egui::Context::default(), "quick", "cloud").unwrap();
     shift(&mut h, true);
     for p in [(20.0, 170.0), (100.0, 175.0), (95.0, 195.0), (20.0, 170.0)] {
-        click_pt(&mut h, p);
+        shift_click_pt(&mut h, p);
     }
     shift(&mut h, false);
     let cloud = newest(&h);
@@ -5591,5 +5605,6 @@ fn shift_holds_each_new_vertex_of_connected_lines_and_polygons() {
     h.state_mut().set_option(&egui::Context::default(), "quick", "square").unwrap();
     shift_drag_pt(&mut h, (20.0, 20.0), (120.0, 60.0));
     let r = comments(&h).into_iter().find(|a| a.subtype == "Square").expect("a rectangle").rect;
-    assert!((r[2] - r[0] - 100.0).abs() < 3.0 && (r[3] - r[1] - 40.0).abs() < 3.0, "unchanged by Shift: {r:?}");
+    // OV12 leaves rectangles to upstream, whose Shift squares them since v0.23.2 (SYNC.18b).
+    assert!((r[2] - r[0] - 100.0).abs() < 3.0 && (r[3] - r[1] - 100.0).abs() < 3.0, "upstream's square: {r:?}");
 }

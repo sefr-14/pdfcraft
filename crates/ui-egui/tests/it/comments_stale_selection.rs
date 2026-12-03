@@ -544,16 +544,16 @@ fn cut_and_copy_with_a_stale_selection_take_nothing() {
 /// exactly it.
 #[test]
 fn a_save_keeps_the_selection() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-stale-save-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let out = dir.join("saved.pdf");
-    // Save asks where (the document has no file yet): the picker answers with `out`.
-    let files = craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec![out.clone()])]);
-    let mut h = harness_on(move || crate::support::test_app(crate::support::host_with_files(files)));
+    let out = std::env::temp_dir().join(format!("pdfcraft-stale-save-{}", std::process::id())).join("saved.pdf");
+    // Save asks where (the document has no file yet): the picker answers with `out`. The scripted
+    // file service keeps what is saved in memory (upstream's test files, since v0.23.2).
+    let files = std::sync::Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec![out.clone()])]));
+    let service = std::sync::Arc::clone(&files);
+    let mut h = harness_on(move || crate::support::test_app(crate::support::host_with_files(service)));
     select(&mut h, 0, &["C2", "C4"]);
     assert!(h.state_mut().execute(&egui::Context::default(), "file.save"));
     h.run_steps(4);
-    assert!(out.exists(), "saved");
+    assert!(files.file(&out).is_some(), "saved");
     assert_eq!(group_texts(&h), ["C2", "C4"], "the selection stays after Save");
     let before = state(&h);
     press(&mut h, 0, Key::Delete);
@@ -561,7 +561,6 @@ fn a_save_keeps_the_selection() {
         state(&h).iter().map(|(t, _)| t.clone()).collect::<Vec<_>>(),
         without(&before, &["C2", "C4"]).iter().map(|(t, _)| t.clone()).collect::<Vec<_>>()
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The texts of view 0's selected comments, in list order.

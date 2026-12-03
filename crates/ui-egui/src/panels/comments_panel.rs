@@ -369,7 +369,9 @@ pub(crate) fn show(
             }
             CommentEdit::Select(ids) => {
                 // The lead goes first: `select_keys` makes its first key the one with the handles.
-                let lead = view.session.comments.panel.selected.lead;
+                // This fork (COMMENTS.1, SYNC.18b): only while it is still selected, so a
+                // Ctrl+Click (⌘ on macOS) that takes the lead out isn't undone here.
+                let lead = view.session.comments.panel.selected.lead.filter(|lead| ids.contains(lead));
                 let ordered = lead.into_iter().chain(ids.iter().copied().filter(|id| Some(*id) != lead));
                 let keys: Vec<(usize, usize)> = ordered.filter_map(|id| map.key(id, 0)).collect();
                 view.session.comments.select_keys(&keys);
