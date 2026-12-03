@@ -79,7 +79,7 @@ fn rulers_show_per_pdf_take_their_strips_and_dont_change_the_pdf() {
     let before = viewport(&h, 0);
 
     // View ▸ Page display (the rail's menu draws the same section) ▸ Rulers.
-    h.get_by_label_contains("Page display:").click();
+    h.get_by_label("Page display").click();
     h.run_steps(3);
     h.get_by_label("Rulers").click();
     h.run_steps(4);

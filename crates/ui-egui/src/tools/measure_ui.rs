@@ -128,8 +128,12 @@ pub struct MeasureView {
     /// snap target is drawn: the notices and the target's name are shown there after the tool runs.
     pointer: Option<(usize, egui::Pos2)>,
     snap_at: Option<egui::Pos2>,
-    /// SYNC.18b: the tool saw the pointer on a page this pass.
+    /// SYNC.18b: the pointer is on a page, as the tool last saw it. The tool host hovers a tool
+    /// only when the pointer moves; a still pointer keeps what its last move gave.
     hovered: bool,
+    /// SYNC.18b: the pointer's point and target as the tool last saw them (the tool itself is made
+    /// afresh each pass).
+    hover: Option<(usize, Point, Option<SnapKind>)>,
     /// SYNC.18b: a double press began the gesture: its release finishes a perimeter or area.
     double: bool,
     /// SYNC.18b: what wakes the window when a page's lines are read.
@@ -176,6 +180,7 @@ impl Default for MeasureView {
             listing: None,
             pointer: None,
             snap_at: None,
+            hover: None,
             hovered: false,
             double: false,
             wake: None,
@@ -560,8 +565,8 @@ impl<'a> MeasureTool<'a> {
             view.tool = Some(tool);
         }
         view.wake = Some(wake);
-        view.hovered = false;
-        Self { view, doc, pages, tool, units, author: author.into(), hover: None, edit: None }
+        let hover = if view.hovered { view.hover } else { None };
+        Self { view, doc, pages, tool, units, author: author.into(), hover, edit: None }
     }
 
     /// The measurement the tool finished this pass, for the page body to apply.
@@ -685,16 +690,29 @@ impl<'a> MeasureTool<'a> {
                 }
             }
         }
+        self.view.hover = self.hover;
         self.refresh_reading();
     }
 }
 
 impl CanvasTool for MeasureTool<'_> {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        // A still pointer gets no hover from the tool host: its target is found again each pass,
+        // so lines read since (or a drawing that changed) show under it without a move. (A
+        // pointer that moved elsewhere unseen is dropped by `overlay` at the end of the pass.)
+        if self.view.hovered
+            && let Some((_, pos)) = self.view.pointer
+        {
+            self.at(pos, cx, false);
+        }
+    }
+
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         // The point goes where the button is let go (this fork, OV10).
         self.view.double = pointer.clicks == 2;
         self.at(pointer.pos, cx, false);
-        ToolAction::Done
+        // Claimed, so the drags and the release (where the point is placed) come to the tool.
+        ToolAction::Claimed
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
@@ -712,6 +730,7 @@ impl CanvasTool for MeasureTool<'_> {
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
         self.view.double = false;
         self.hover = None;
+        self.view.hover = None;
     }
 
     fn claims(&self) -> ToolClaims {
@@ -738,6 +757,7 @@ impl CanvasTool for MeasureTool<'_> {
             ToolKey::Cancel if !self.view.points.is_empty() => {
                 self.view.cancel();
                 self.hover = None;
+                self.view.hover = None;
                 true
             }
             _ => false,
@@ -800,6 +820,12 @@ impl CanvasTool for MeasureTool<'_> {
 pub(crate) fn overlay(ui: &egui::Ui, state: &mut MeasureView, doc: &Document, current: usize, wake: &Wake) {
     if state.wake.is_none() {
         state.wake = Some(wake.clone());
+    }
+    // A pointer that moved without the tool seeing it left the pages, or a window covers them
+    // (the tool host hovers the tool on every move over the pages).
+    if state.hovered && state.pointer.is_none_or(|(_, at)| ui.ctx().pointer_hover_pos() != Some(at)) {
+        state.hovered = false;
+        state.hover = None;
     }
     if !state.hovered {
         // The pointer left the pages, or a window covers them: no target here any more.
@@ -1156,10 +1182,11 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             if !listing.measurements.is_empty() {
                 let source = MeasurementRows(listing.measurements.len());
                 let mut selection = Selection::default();
-                let out = List::new(tl!("Saved measurements")).select(SelectMode::Single).selection(Bind::bound(&mut selection)).show_items(
-                    ui,
-                    &source,
-                    &mut |&at, icx| {
+                let out = List::new(tl!("Saved measurements"))
+                    .natural_height(true)
+                    .select(SelectMode::Single)
+                    .selection(Bind::bound(&mut selection))
+                    .show_items(ui, &source, &mut |&at, icx| {
                         let text = listing
                             .measurements
                             .get(at)
@@ -1171,8 +1198,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                             })
                             .unwrap_or_default();
                         ListRow::new(text).striped(icx.at % 2 == 1)
-                    },
-                );
+                    });
                 // Only the pass's own pick selects; a drained event list is empty on a second pass.
                 if out.events.iter().any(|e| !matches!(e, CollectionEvent::Column(_)))
                     && let Some(m) = selection.lead.and_then(|at| listing.measurements.get(at))

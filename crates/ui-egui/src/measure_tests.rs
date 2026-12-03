@@ -837,7 +837,7 @@ fn escape_closes_an_open_menu_before_the_points() {
     let (mut h, id) = harness(plain());
     tool(&mut h, Tool::Distance);
     click_at(&mut h, 0, 100.0, 100.0);
-    h.get_by_label_contains("Page display:").click();
+    h.get_by_label("Page display").click();
     h.run_steps(3);
     assert!(egui::Popup::is_any_open(&h.ctx), "the rail's Page display menu is open");
     escape(&mut h);
@@ -964,7 +964,7 @@ fn the_unit_system_only_changes_the_list() {
     };
     let before = fields(&h);
     let open = |h: &mut Harness<'static, PdfCraftApp>| {
-        h.get_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.value().is_some_and(|v| v == "Common scales")).click();
+        h.get_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.label().is_some_and(|v| v == "Common scales")).click();
         h.run_steps(2);
     };
     for (system, listed, not_listed) in [("Metric", "1:50", "1/4\" = 1'-0\"   (1:48)"), ("Imperial", "1/4\" = 1'-0\"   (1:48)", "1:50")] {
@@ -988,7 +988,7 @@ fn an_imperial_scale_applies_at_once_as_a_plan_writes_it() {
     pick_unit(&mut h, "Inches (in)", "Feet and inches (ft-in)");
     h.get_by_label("Imperial").click();
     h.run_steps(2);
-    h.get_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.value().is_some_and(|v| v == "Common scales")).click();
+    h.get_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.label().is_some_and(|v| v == "Common scales")).click();
     h.run_steps(2);
     h.get_by_label("1/8\" = 1'-0\"   (1:96)").click_accesskit();
     h.run_steps(3);
