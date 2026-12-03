@@ -95,13 +95,10 @@ fn escape_drops_a_pair_and_nothing_else() {
     // A find bar open, its field letting go of the keyboard: the next Escape step after the pair.
     h.state_mut().views[0].open_find();
     h.run_steps(2);
-    // A click on the page takes the keyboard from the find field, as the reader's would.
-    let page = h.state().views[0].viewport_rect().center();
-    h.hover_at(page);
-    h.run_steps(1);
-    h.drag_at(page);
-    h.run_steps(1);
-    h.drop_at(page);
+    // The find field lets go of the keyboard (the reader moved on to the page).
+    let focused = h.ctx.memory(|m| m.focused());
+    assert!(focused.is_some(), "the find bar takes the keyboard when it opens");
+    h.ctx.memory_mut(|m| m.surrender_focus(focused.unwrap()));
     h.run_steps(2);
     press(&mut h, Key::D);
     press(&mut h, Key::Escape);

@@ -174,6 +174,19 @@ impl PdfCraftApp {
         }
     }
 
+    /// An Escape while the first key of a pair waits drops the pair, and that is all it does: it is
+    /// taken here, before the shell draws, so upstream's find bar (which takes an Escape nobody else
+    /// has) doesn't also close on it.
+    pub(crate) fn escape_pending_keys(&mut self, ctx: &egui::Context) {
+        if self.pending_keys.is_none() {
+            return;
+        }
+        let cancel = craft::ui::runtime::keys::with_window_intents(ctx, false, |window| window.take_exact(&craft::behavior::Intent::Cancel));
+        if cancel {
+            self.pending_keys = None;
+        }
+    }
+
     /// While the first key of a pair waits: which second keys finish it, at the foot of the page
     /// area ("D…  I Measure distance · L Draw a line").
     pub(crate) fn show_pending_keys(&self, ctx: &egui::Context) {
