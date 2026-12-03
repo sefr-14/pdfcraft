@@ -39,17 +39,11 @@ fn tx(s: &str) -> &str {
     crate::i18n::t(s)
 }
 
-/// The mode bar's Overlay button (this fork's one hook in the toolbar).
-/// How much of the mode bar [`toolbar_button`] takes, with the space before it.
-pub(crate) fn toolbar_button_width(ui: &egui::Ui) -> f32 {
-    widgets::ghost_button_width(ui, tx("Overlay")) + 8.0
-}
-
-pub(crate) fn toolbar_button(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+/// The mode bar's Overlay button: runs Overlay compare (`doc.overlay`), named "Overlay".
+pub(crate) fn toolbar_button(ui: &mut egui::Ui) {
+    use craft::ui::contract::{Props as _, Show as _};
     let tip = tx("Overlay compare: two revisions on one page, each in its own colour");
-    if widgets::ghost_button(ui, "blend", tx("Overlay")).on_hover_text(tip).clicked() {
-        app.run_command("doc.overlay");
-    }
+    craft::ui::buttons::Button::command("doc.overlay").label(tx("Overlay")).icon(craft::behavior::IconId::new("blend")).tooltip(tip).show(ui);
 }
 
 /// Longest side, in pixels, of a source page rendered for picking reference points.
@@ -786,7 +780,7 @@ fn image_view(ui: &mut egui::Ui, label: &str, view: &mut View, image: Option<&Pa
             }
             // Ctrl/⌘ with the wheel (or a pinch), read as the canvas reads it, so Animation
             // effects off zooms at once; the same step per notch as the Preview.
-            Navigate::WheelPans => crate::motion::zoom_delta(ui.ctx()).ln() * 200.0,
+            Navigate::WheelPans => ui.ctx().input(|i| i.zoom_delta()).ln() * 200.0,
         };
         if scroll.is_finite() && scroll.abs() > 0.0 {
             let old = view.zoom;
@@ -2183,7 +2177,7 @@ fn documents(app: &mut PdfCraftApp, w: &mut Wizard, ui: &mut egui::Ui, t: &Token
         ui.label(tx("Document B:"));
         let shown = w.b.as_ref().map_or_else(|| tx("Choose a document").to_string(), |b| b.name.clone());
         let mut choice = w.b.as_ref().map(|b| b.id);
-        craft_ui::ComboBox::from_id_salt("overlay-b").selected_text(shown).width(320.0).show_ui(ui, |ui| {
+        crate::widgets::combo_box("overlay-b").selected_text(shown).width(320.0).show_ui(ui, |ui| {
             for (id, n) in &others {
                 let same = w.a.as_ref().is_some_and(|a| a.id == *id);
                 let label = if same { format!("{n} ({})", tx("same as A")) } else { n.clone() };
@@ -2461,17 +2455,14 @@ fn pages(w: &mut Wizard, ui: &mut egui::Ui, t: &Tokens) {
                             Slot::Blank => RichText::new(tx("blank")).italics().color(t.text_muted),
                             Slot::Unplaced => RichText::new(tx("— no partner —")).color(Color32::from_rgb(200, 110, 20)),
                         };
-                        craft_ui::ComboBox::from_id_salt(("overlay-cell", i, side.index())).selected_text(shown).width(widths[k] - 10.0).show_ui(
-                            ui,
-                            |ui| {
-                                for &q in &range_pages[side.index()] {
-                                    let name = snap.map_or_else(|| Snapshot::page_text(q), |s| s.page_name(q));
-                                    if ui.selectable_label(slot == Slot::Page(q), name).clicked() && slot != Slot::Page(q) {
-                                        op = Some(PairOp::Take(side, i, q));
-                                    }
+                        crate::widgets::combo_box(("overlay-cell", i, side.index())).selected_text(shown).width(widths[k] - 10.0).show_ui(ui, |ui| {
+                            for &q in &range_pages[side.index()] {
+                                let name = snap.map_or_else(|| Snapshot::page_text(q), |s| s.page_name(q));
+                                if ui.selectable_label(slot == Slot::Page(q), name).clicked() && slot != Slot::Page(q) {
+                                    op = Some(PairOp::Take(side, i, q));
                                 }
-                            },
-                        );
+                            }
+                        });
                         let label = match (slot, snap) {
                             (Slot::Page(p), Some(s)) => s.label(p).map(str::to_string),
                             _ => None,
@@ -2492,24 +2483,23 @@ fn pages(w: &mut Wizard, ui: &mut egui::Ui, t: &Tokens) {
                         None => RichText::new(tx("No partner yet")).color(Color32::from_rgb(200, 110, 20)),
                     };
                     let value = shown.text().to_string();
-                    let combo =
-                        craft_ui::ComboBox::from_id_salt(("overlay-compare", i)).selected_text(shown).width(widths[5] - 12.0).show_ui(ui, |ui| {
-                            ui.set_min_width(widths[5]);
-                            // Worked out only while the list is open: each choice is tried on a copy.
-                            for (to, text) in choices {
-                                let selected = now == Some(to);
-                                let mut probe = w.pairing.clone();
-                                let tried = if selected { Ok(Vec::new()) } else { probe.set_compare(i, to) };
-                                let r = ui.add_enabled(tried.is_ok(), egui::Button::selectable(selected, text));
-                                let r = match &tried {
-                                    Err(e) => r.on_disabled_hover_text(e.to_string()),
-                                    Ok(_) => r,
-                                };
-                                if r.clicked() && !selected {
-                                    op = Some(PairOp::Compare(i, to));
-                                }
+                    let combo = crate::widgets::combo_box(("overlay-compare", i)).selected_text(shown).width(widths[5] - 12.0).show_ui(ui, |ui| {
+                        ui.set_min_width(widths[5]);
+                        // Worked out only while the list is open: each choice is tried on a copy.
+                        for (to, text) in choices {
+                            let selected = now == Some(to);
+                            let mut probe = w.pairing.clone();
+                            let tried = if selected { Ok(Vec::new()) } else { probe.set_compare(i, to) };
+                            let r = ui.add_enabled(tried.is_ok(), egui::Button::selectable(selected, text));
+                            let r = match &tried {
+                                Err(e) => r.on_disabled_hover_text(e.to_string()),
+                                Ok(_) => r,
+                            };
+                            if r.clicked() && !selected {
+                                op = Some(PairOp::Compare(i, to));
                             }
-                        });
+                        }
+                    });
                     let name = crate::i18n::fmt(tx("Compare output page {n} as"), &[("n", &(i + 1).to_string())]);
                     combo.response.widget_info(|| {
                         let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name);
@@ -2526,11 +2516,9 @@ fn pages(w: &mut Wizard, ui: &mut egui::Ui, t: &Tokens) {
                             // An outlined button in the text colour: the toolbar's faint icon
                             // buttons were too easy to miss in a long table.
                             let colour = if can.is_ok() { t.text } else { t.text_faint };
-                            let button = egui::Button::image(crate::icons::image(icon, 16.0, colour))
-                                .min_size(vec2(26.0, 22.0))
-                                .fill(t.card)
-                                .stroke(Stroke::new(1.0, t.border));
+                            let button = egui::Button::new("").min_size(vec2(26.0, 22.0)).fill(t.card).stroke(Stroke::new(1.0, t.border));
                             let r = ui.add_enabled(can.is_ok(), button);
+                            crate::widgets::paint_icon(ui, Rect::from_center_size(r.rect.center(), vec2(16.0, 16.0)), icon, colour);
                             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can.is_ok(), &label));
                             let r = match &can {
                                 Err(e) => r.on_disabled_hover_text(e.to_string()),
@@ -2697,7 +2685,7 @@ fn sheet_alignment(w: &mut Wizard, ui: &mut egui::Ui, t: &Tokens) {
         ui.horizontal(|ui| {
             ui.label(tx("Pair"));
             let value = shown.clone();
-            let combo = craft_ui::ComboBox::from_id_salt("overlay-align-pair").selected_text(shown).width(340.0).show_ui(ui, |ui| {
+            let combo = crate::widgets::combo_box("overlay-align-pair").selected_text(shown).width(340.0).show_ui(ui, |ui| {
                 // Only while the list is open.
                 for (i, k) in &pairs {
                     if ui.selectable_label(*i == current, name(w, *i, *k)).clicked() {

@@ -7,21 +7,24 @@ use egui_kittest::Harness;
 use pdfcraft_engine::Edit;
 
 use crate::PdfCraftApp;
-use crate::canvas::{Fit, ViewKey};
+use crate::canvas::Fit;
 use crate::tab_context::{Action, MAX_VIEWS_PER_DOCUMENT};
 
 const PAGES: usize = 30;
 
 fn app_with(pages: usize) -> PdfCraftApp {
-    let mut app = PdfCraftApp::new();
-    app.set_option("language", "en").unwrap();
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.set_option(&egui::Context::default(), "language", "en").unwrap();
     let bytes = app.session.create_blank(612.0, 792.0, pages).unwrap();
-    app.open_bytes("plan.pdf", None, bytes.as_ref().clone()).unwrap();
+    app.open_bytes(&egui::Context::default(), "plan.pdf", None, bytes.as_ref().clone()).unwrap();
     app
 }
 
 fn harness_with(pages: usize) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(move |_| app_with(pages));
+    let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+        app_with(pages)
+    });
     h.run_steps(4);
     h
 }
@@ -34,7 +37,7 @@ fn harness() -> Harness<'static, PdfCraftApp> {
 #[derive(Clone, Debug, PartialEq)]
 struct Place {
     current: usize,
-    zoom: f32,
+    zoom: f64,
     fit: Fit,
     scroll: Vec2,
     back: Vec<usize>,
@@ -43,7 +46,7 @@ struct Place {
 
 fn place(h: &Harness<'static, PdfCraftApp>, tab: usize) -> Place {
     let v = &h.state().views[tab];
-    Place { current: v.current, zoom: v.zoom, fit: v.fit, scroll: v.last_scroll, back: v.back.clone(), forward: v.forward.clone() }
+    Place { current: v.current(), zoom: v.zoom(), fit: v.fit(), scroll: v.scroll_offset(), back: v.back.clone(), forward: v.forward.clone() }
 }
 
 fn show(h: &mut Harness<'static, PdfCraftApp>, tab: usize) {
@@ -126,9 +129,9 @@ fn a_duplicate_starts_at_the_source_place_then_keeps_its_own_page() {
     h.run_steps(6);
     for _ in 0..3 {
         show(&mut h, 0);
-        assert_eq!(h.state().views[0].current, 2);
+        assert_eq!(h.state().views[0].current(), 2);
         show(&mut h, 1);
-        assert_eq!(h.state().views[1].current, 17);
+        assert_eq!(h.state().views[1].current(), 17);
     }
 }
 
@@ -186,21 +189,21 @@ fn d_back_and_forward_are_per_tab() {
         h.state_mut().views[0].go_to_page(page);
         h.run_steps(4);
     }
-    assert!(h.state_mut().execute("view.previous_view"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "view.previous_view"));
     h.run_steps(4);
-    assert_eq!(h.state().views[0].current, 4);
-    assert!(h.state_mut().execute("view.previous_view"));
+    assert_eq!(h.state().views[0].current(), 4);
+    assert!(h.state_mut().execute(&egui::Context::default(), "view.previous_view"));
     h.run_steps(4);
-    assert_eq!(h.state().views[0].current, 0);
-    assert!(h.state_mut().execute("view.next_view"));
+    assert_eq!(h.state().views[0].current(), 0);
+    assert!(h.state_mut().execute(&egui::Context::default(), "view.next_view"));
     h.run_steps(4);
-    assert_eq!(h.state().views[0].current, 4);
+    assert_eq!(h.state().views[0].current(), 4);
     assert_eq!(place(&h, 1), second, "tab 2's page and history are its own");
     show(&mut h, 1);
-    assert!(h.state_mut().execute("view.previous_view"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "view.previous_view"));
     h.run_steps(4);
-    assert_eq!(h.state().views[1].current, 0, "tab 2 goes back through its own history");
-    assert_eq!(h.state().views[0].current, 4);
+    assert_eq!(h.state().views[1].current(), 0, "tab 2 goes back through its own history");
+    assert_eq!(h.state().views[0].current(), 4);
 }
 
 #[test]
@@ -212,7 +215,7 @@ fn e_closing_either_tab_leaves_the_other_where_it_was() {
         let id = h.state().views[0].id;
         let closing = if close_original { 0 } else { 1 };
         let key = h.state().views[closing].key;
-        h.state_mut().tab_action(Action::Close(key.0));
+        h.state_mut().tab_action(&egui::Context::default(), Action::Close(key.0));
         h.run_steps(6);
         assert_eq!(h.state().views.len(), 1);
         assert_eq!(h.state().views[0].key, survivor_key, "the tab asked for closed, not the other");
@@ -234,7 +237,13 @@ fn f_the_page_grid_scrolls_per_tab() {
     // Scroll tab 2's grid to the end.
     wheel(&mut h, -100_000.0);
     h.run_steps(30);
-    let first_shown = |h: &Harness<'static, PdfCraftApp>, tab: usize| h.state().views[tab].first_visible_thumbnail();
+    // The first page whose thumbnail is drawn inside the tab's page area (as assistive
+    // technology reads the grid: one "Page n" node per thumbnail).
+    let first_shown = |h: &Harness<'static, PdfCraftApp>, tab: usize| {
+        use egui_kittest::kittest::Queryable as _;
+        let area = h.state().views[tab].viewport_rect();
+        (0..100).find(|i| h.query_all_by_label(&format!("Page {}", i + 1)).any(|n| area.intersects(n.rect())))
+    };
     let end = first_shown(&h, 1).expect("tab 2 shows pages");
     assert!(end > 50, "tab 2's grid is near the end: {end}");
     show(&mut h, 0);
@@ -258,7 +267,7 @@ fn g_an_edit_in_one_tab_refreshes_the_other_without_moving_it() {
         contents: "Check this".into(),
         author: "Reviewer".into(),
     });
-    assert!(h.state_mut().apply_edit(note));
+    assert!(h.state_mut().apply_edit(&egui::Context::default(), note));
     h.run_steps(4);
     let version = crate::content_version(h.state().session.get(id).unwrap());
     assert_eq!(h.state().views[1].content_seen, Some(version), "tab 2 caught up with the edit");
@@ -292,19 +301,19 @@ fn closing_a_duplicate_keeps_the_document_and_asks_nothing() {
     let mut app = app_with(3);
     let id = app.views[0].id;
     app.duplicate_view(0);
-    assert!(app.apply_edit(Edit::InsertBlankPage { at: 0, width: 300.0, height: 400.0 }));
+    assert!(app.apply_edit(&egui::Context::default(), Edit::InsertBlankPage { at: 0, width: 300.0, height: 400.0 }));
     assert!(app.session.get(id).unwrap().dirty);
     let original = app.views[0].key;
-    app.request_close_tab(1);
-    assert!(app.close_request.is_none(), "the document stays open in its other tab: nothing to ask");
+    app.request_close_tab(&egui::Context::default(), 1);
+    assert!(app.close_guard.is_none(), "the document stays open in its other tab: nothing to ask");
     assert_eq!(app.views.len(), 1);
     assert_eq!(app.views[0].key, original);
     assert!(app.session.get(id).is_some_and(|d| d.dirty), "unsaved changes stay with the document");
     assert!(app.closed_tabs.is_empty(), "no closed-tab entry while the document is open");
     // Its last tab asks, as before.
-    app.request_close_tab(0);
-    assert_eq!(app.close_request, Some(crate::CloseRequest::Tab(original)));
-    app.resolve_close(&egui::Context::default(), Some(false));
+    app.request_close_tab(&egui::Context::default(), 0);
+    assert!(app.close_guard.is_some(), "its last tab asks");
+    app.answer_close(&egui::Context::default(), craft::quit::CloseAnswer::DontSave, false);
     assert!(app.views.is_empty());
     assert!(app.session.get(id).is_none(), "the document closes with its last tab");
 }
@@ -315,7 +324,7 @@ fn typing_in_a_closing_duplicate_goes_into_the_document() {
     let id = app.views[0].id;
     app.duplicate_view(0);
     // Fill & Sign text typed in the duplicate and not committed yet.
-    app.views[1].fill_text = Some(crate::fill_sign::TypeBox {
+    app.views[1].session.fill_text = Some(crate::fill_sign::TypeBox {
         page: 0,
         at: [72.0, 700.0],
         text: "Approved".into(),
@@ -326,8 +335,8 @@ fn typing_in_a_closing_duplicate_goes_into_the_document() {
     });
     assert!(app.has_unsaved_typing(1));
     let annotations = app.session.get(id).unwrap().info.annotations.len();
-    app.request_close_tab(1);
-    assert!(app.close_request.is_none());
+    app.request_close_tab(&egui::Context::default(), 1);
+    assert!(app.close_guard.is_none());
     assert_eq!(app.views.len(), 1);
     assert_eq!(app.session.get(id).unwrap().info.annotations.len(), annotations + 1, "the text is in the document");
 }
@@ -337,11 +346,12 @@ fn an_edit_and_its_undo_reach_every_tab() {
     let mut h = harness_with(3);
     duplicate(&mut h, 0);
     show(&mut h, 0);
-    assert!(h.state_mut().apply_edit(Edit::InsertBlankPage { at: 3, width: 300.0, height: 400.0 }));
+    assert!(h.state_mut().apply_edit(&egui::Context::default(), Edit::InsertBlankPage { at: 3, width: 300.0, height: 400.0 }));
     h.run_steps(4);
     assert_eq!(h.state().views[1].page_count(), 4, "the other tab sees the new page");
     show(&mut h, 1);
-    h.state_mut().undo();
+    let ctx = h.ctx.clone();
+    h.state_mut().undo(&ctx);
     h.run_steps(4);
     assert_eq!(h.state().views[0].page_count(), 3, "one history: undo from either tab");
     assert_eq!(h.state().views[1].page_count(), 3);
@@ -372,11 +382,11 @@ fn quitting_and_close_all_ask_once_per_document() {
     let mut app = app_with(3);
     let id = app.views[0].id;
     app.duplicate_view(0);
-    assert!(app.apply_edit(Edit::InsertBlankPage { at: 0, width: 300.0, height: 400.0 }));
-    app.close_all();
-    assert_eq!(app.close_request, Some(crate::CloseRequest::All));
-    app.resolve_close(&egui::Context::default(), Some(false));
-    assert!(app.close_request.is_none(), "one answer for the document, not one per tab");
+    assert!(app.apply_edit(&egui::Context::default(), Edit::InsertBlankPage { at: 0, width: 300.0, height: 400.0 }));
+    app.close_all(&egui::Context::default());
+    assert!(app.close_guard.is_some(), "Close All asks about the document");
+    app.answer_close(&egui::Context::default(), craft::quit::CloseAnswer::DontSave, false);
+    assert!(app.close_guard.is_none(), "one answer for the document, not one per tab");
     assert!(app.views.is_empty(), "Close All leaves none of its tabs open");
     assert!(app.session.get(id).is_none());
 }
@@ -386,7 +396,7 @@ fn reloading_the_file_keeps_each_tab_in_its_place() {
     use std::io::Write as _;
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let path = std::env::temp_dir().join(format!("pdfcraft-duplicate-{}-{nonce}.pdf", std::process::id()));
-    let mut app = PdfCraftApp::new();
+    let mut app = PdfCraftApp::for_unit_tests();
     let first = app.session.create_blank(612.0, 792.0, 20).unwrap();
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
     file.write_all(&first).unwrap();
@@ -401,38 +411,19 @@ fn reloading_the_file_keeps_each_tab_in_its_place() {
     // A rebuilt file with more pages.
     let second = app.session.create_blank(612.0, 792.0, 25).unwrap();
     std::fs::write(&path, second.as_ref()).unwrap();
-    app.watch.reload_request = Some(id);
-    app.watch_files();
+    app.reload_request = Some(id);
+    app.watch_files(&egui::Context::default());
     assert_eq!(app.session.get(id).unwrap().info.pages.len(), 25);
     let version = crate::content_version(app.session.get(id).unwrap());
     for (tab, page) in [(0, 3), (1, 15)] {
-        assert_eq!(app.views[tab].current, page, "tab {tab} keeps its page");
+        assert_eq!(app.views[tab].current(), page, "tab {tab} keeps its page");
         assert_eq!(app.views[tab].page_count(), 25, "tab {tab} shows the new version");
         assert_eq!(app.views[tab].content_seen, Some(version));
     }
-    assert_eq!(app.views[1].zoom, 1.5);
-    assert_eq!(app.open_session().files.len(), 1, "the last session remembers the file once");
+    assert_eq!(app.views[1].zoom(), 1.5);
+    assert_eq!(app.open_session().documents.len(), 1, "the last session remembers the file once");
     assert_eq!(app.open_documents(), [id], "pickers list the document once");
     std::fs::remove_file(path).unwrap();
-}
-
-#[test]
-fn a_deferred_shortcut_runs_only_in_its_own_tab() {
-    let mut h = harness();
-    duplicate(&mut h, 0);
-    for page in [0, 6] {
-        h.state_mut().views[1].go_to_page(page);
-        h.run_steps(3);
-    }
-    let first: ViewKey = h.state().views[0].key;
-    let second: ViewKey = h.state().views[1].key;
-    // Pressed while tab 1 was active, but tab 2 is active now.
-    h.state_mut().deferred_commands.push(("view.previous_view", Some(first)));
-    h.run_steps(3);
-    assert_eq!(h.state().views[1].current, 6, "not run in the other tab of the same document");
-    h.state_mut().deferred_commands.push(("view.previous_view", Some(second)));
-    h.run_steps(3);
-    assert_eq!(h.state().views[1].current, 0);
 }
 
 #[test]
@@ -446,6 +437,6 @@ fn the_tab_menu_duplicates_a_tab() {
     assert_eq!(h.state().views.len(), 2);
     assert_eq!(h.state().active, Some(1));
     h.get_by_role_and_label(egui::accesskit::Role::Tab, "plan.pdf (2)");
-    assert!(h.state_mut().execute("view.duplicate_tab"), "also a registered command");
+    assert!(h.state_mut().execute(&egui::Context::default(), "view.duplicate_tab"), "also a registered command");
     assert_eq!(h.state().views.len(), 3);
 }

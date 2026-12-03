@@ -18,7 +18,7 @@ sha256 = "cd7032ea33b71427f188e34ffb4aee9d6868a57fd196037c5c8b2be03a2a0352"
 [[document]]
 source = "NOTICE"
 destination = "NOTICE"
-sha256 = "d4e70ac5c54d355b03d544097b1c06b50dd71a66e3d147147d780174e4d7298c"
+sha256 = "c46d3246753c91f0ea74733960717f72009de4c54b97884c90b51a3d38109807"
 
 [[document]]
 source = "vendor/edit-session/LICENSE-MIT"
@@ -60,6 +60,11 @@ destination = "assets/fonts/OFL-JetBrainsMono.txt"
 sha256 = "a76abf002c49097d146e86740a3105a5d00450b1592e820a1109a8c5680cd697"
 
 [[document]]
+source = "assets/icons/LICENSE-freehand-highlighter.txt"
+destination = "assets/icons/LICENSE-freehand-highlighter.txt"
+sha256 = "83cba0ac883f6ef4866e457536bf58727a5702ebf6e7b407579e4f1863ca4c7d"
+
+[[document]]
 source = "assets/icons/LICENSE-lucide.txt"
 destination = "assets/icons/LICENSE-lucide.txt"
 sha256 = "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57"
@@ -75,6 +80,35 @@ licences = ["BSD-3-Clause"]
 destination = "licenses/CMap-LICENSE.txt"
 sha256 = "742665db9c8e1bc72603c6d319ca3e90b83bd6d95202f0cd4ef11068a07a9c29"
 origin = "https://static.crates.io/crates/hayro-cmap/hayro-cmap-0.1.0.crate#assets/LICENSE.txt"
+
+# This fork (SYNC.18b): jpeg-encoder 0.6.1's licences and its unaltered IJG and SIMD notices,
+# copied from storytold/craft-libs at 9888a585 (licenses/jpeg-encoder-0.6.1/SOURCE.json). IJG is
+# approved by the owner for this crate only; it is a code licence, not an asset one.
+[[document]]
+source = "licenses/jpeg-encoder-0.6.1/LICENSE-MIT"
+licences = ["MIT"]
+destination = "licenses/jpeg-encoder-0.6.1/LICENSE-MIT"
+sha256 = "4d022727ea392ebba2fe5e9a5f78c610a0eae506b491f3db29c78b6d430d6503"
+origin = "https://static.crates.io/crates/jpeg-encoder/jpeg-encoder-0.6.1.crate"
+
+[[document]]
+source = "licenses/jpeg-encoder-0.6.1/LICENSE-APACHE"
+licences = ["Apache-2.0"]
+destination = "licenses/jpeg-encoder-0.6.1/LICENSE-APACHE"
+sha256 = "85a884980abd6032fc6b5439ba918ab16db9ac9051b5cf18db9c27c587df07c0"
+origin = "https://static.crates.io/crates/jpeg-encoder/jpeg-encoder-0.6.1.crate"
+
+[[document]]
+source = "licenses/jpeg-encoder-0.6.1/IJG-NOTICE.txt"
+destination = "licenses/jpeg-encoder-0.6.1/IJG-NOTICE.txt"
+sha256 = "432424ca69caaa82565c0491c11cdab311a2e7d39180970b8ba22017996bf678"
+origin = "https://static.crates.io/crates/jpeg-encoder/jpeg-encoder-0.6.1.crate"
+
+[[document]]
+source = "licenses/jpeg-encoder-0.6.1/SIMD-NOTICE.txt"
+destination = "licenses/jpeg-encoder-0.6.1/SIMD-NOTICE.txt"
+sha256 = "ee36eeaa9df1f7f09c7046f428ce4a848fcf518394e63d3e2125ec261949e8ba"
+origin = "https://static.crates.io/crates/jpeg-encoder/jpeg-encoder-0.6.1.crate"
 
 [[document]]
 source = "licenses/ICU4X-LICENSE.txt"

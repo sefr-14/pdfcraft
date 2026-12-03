@@ -1,3 +1,4 @@
+// Modified by the PdfCraft Overlay fork (sefr-14/pdfcraft); changes are recorded in its Git history.
 //! Rulers along the top and left of the page view (this fork, OV11), as in Foxit PDF Reader:
 //! View ▸ Page display ▸ Rulers shows them, per PDF; right-click one to pick its unit. They
 //! measure the page as printed (points, `/UserUnit` included), from the top-left corner of the
@@ -99,10 +100,10 @@ fn label(value: f64, step: f64) -> String {
 /// The page the rulers measure: the one under the pointer, else the current one, else the first
 /// shown. With its place on screen.
 pub(crate) fn aligned_page(view: &DocView, pointer: Option<Pos2>) -> Option<(usize, PageXform)> {
-    let shown = &view.screen_xforms;
+    let shown = &view.page_xforms();
     pointer
         .and_then(|p| shown.iter().find(|(_, xf)| xf.rect.contains(p)))
-        .or_else(|| shown.iter().find(|(i, _)| *i == view.current))
+        .or_else(|| shown.iter().find(|(i, _)| *i == view.current()))
         .or_else(|| shown.first())
         .copied()
 }
@@ -159,7 +160,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, prefs:
         .map(|(rect, horizontal)| input.then(|| ui.interact(rect, ui.scope_id().with(("ruler", view.key, horizontal)), Sense::click_and_drag())));
     // Where a guide being pulled out is: the pointer of the ruler holding the drag.
     let pulled_to = resps.iter().flatten().find(|r| r.dragged_by(egui::PointerButton::Primary)).and_then(egui::Response::interact_pointer_pos);
-    // Over the pages, the pointer the pages read (`PagePointer`, kept by `guides::pointer_input`)
+    // Over the pages, the pointer over them this pass (kept in `view.guides.pointer`)
     // or a guide being pulled out over them; over the ruler strips beside them, the strips' own.
     let over_pages = view.guides.pointer.or(pulled_to).filter(|p| inner.contains(*p));
     let pointer = over_pages.or_else(|| strip_pointer(ui, [top, left]));
@@ -178,7 +179,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, prefs:
         if resp.drag_stopped_by(egui::PointerButton::Primary)
             && view.guides.pulling.take() == Some(pull)
             && let Some(p) = at.filter(|p| inner.contains(*p))
-            && let Some(&shown) = view.screen_xforms.iter().find(|(_, xf)| xf.rect.contains(p))
+            && let Some(shown) = view.page_xforms().into_iter().find(|(_, xf)| xf.rect.contains(p))
         {
             // Released over a page: the guide goes there. Off every page, nothing is made.
             made = crate::guides::create(info, prefs, id, shown, p, horizontal);
@@ -229,7 +230,7 @@ pub(crate) fn show(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, prefs:
 }
 
 /// Where the pointer is over the ruler `strips`, which lie beside the page view and never over a
-/// page: the pointer egui has there (the pages' own pointer is `PagePointer`'s).
+/// page: the pointer egui has there.
 fn strip_pointer(ui: &egui::Ui, strips: [Rect; 2]) -> Option<Pos2> {
     ui.input(|i| i.pointer.hover_pos()).filter(|p| strips.iter().any(|r| r.contains(*p)))
 }
@@ -325,7 +326,7 @@ impl crate::PdfCraftApp {
         self.sync_doc_prefs();
         let Some((i, id)) = self.active_ids() else { return };
         if page_only {
-            let page = self.views[i].current;
+            let page = self.views[i].current();
             self.doc_prefs.clear_page(id, page);
         } else {
             self.doc_prefs.clear_all(id);

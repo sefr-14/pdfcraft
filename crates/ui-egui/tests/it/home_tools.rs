@@ -11,9 +11,10 @@ fn harness(language: &'static str) -> Harness<'static, PdfCraftApp> {
 }
 
 fn harness_with(language: &'static str, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", language).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::inline_app();
+        app.set_option(&egui::Context::default(), "language", language).unwrap();
         setup(&mut app);
         app
     });
@@ -99,7 +100,15 @@ fn the_combine_card_opens_no_file_picker() {
     let pdf = dir.join("picked.pdf");
     std::fs::write(&pdf, one_page()).unwrap();
     let path = pdf.to_string_lossy().into_owned();
-    let mut h = harness_with("en", move |app| app.pick_override = Some(vec![path]));
+    // A picker opened now would be answered with the file, and the file would be listed.
+    let files = craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec![path.into()])]);
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(crate::support::host_with_files(files));
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app
+    });
+    h.run_steps(4);
     click_card(&mut h, "Combine files");
     h.run_steps(6);
     assert_empty_combine(&h);
@@ -120,7 +129,7 @@ fn a_pinned_combine_card_opens_the_combine_tab_too() {
 #[test]
 fn the_combine_card_keeps_an_open_combine_list() {
     let mut h = harness_with("en", |app| {
-        app.use_files(FilePurpose::Combine, vec![("one.pdf".into(), one_page()), ("two.pdf".into(), one_page())]);
+        app.use_files(&egui::Context::default(), FilePurpose::Combine, vec![("one.pdf".into(), one_page()), ("two.pdf".into(), one_page())]);
     });
     assert!(h.state().combine_showing());
     h.get_by_label("Home").click();

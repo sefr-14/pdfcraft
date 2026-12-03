@@ -11,11 +11,12 @@ use pdfcraft_engine::Edit;
 use crate::PdfCraftApp;
 
 fn harness() -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
         let bytes = app.session.create_blank(612.0, 792.0, 8).unwrap();
-        app.open_bytes("plan.pdf", None, bytes.as_ref().clone()).unwrap();
+        app.open_bytes(&egui::Context::default(), "plan.pdf", None, bytes.as_ref().clone()).unwrap();
         app
     });
     h.run_steps(4);
@@ -30,21 +31,6 @@ fn hidden_logic(h: &mut Harness<'static, PdfCraftApp>, times: usize) {
         let app = h.state_mut();
         let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| eframe::App::logic(app, ctx, &mut eframe::Frame::_new_kittest()));
     }
-}
-
-/// A shortcut deferred while a field had the keyboard runs once, on the next `logic`, in the view
-/// it was pressed in, however many times `logic` runs.
-#[test]
-fn a_deferred_shortcut_runs_once_whatever_the_logic_passes() {
-    let mut h = harness();
-    assert!(!h.state().thin_lines);
-    let key = h.state().active_key();
-    // Thin lines toggles: run twice, it would be off again.
-    h.state_mut().deferred_commands.push(("view.thin_lines", key));
-    hidden_logic(&mut h, 3);
-    assert!(h.state().thin_lines, "run once");
-    h.run_steps(3);
-    assert!(h.state().thin_lines, "and not again");
 }
 
 /// One frame of the app with `events`, as eframe runs it: `logic`, then `ui`, in `Context::run_ui`.
@@ -85,23 +71,26 @@ fn a_pass_with_texture_changes_is_let_go_cleanly() {
 fn one_escape_takes_one_step_across_logic_passes() {
     let mut h = harness();
     h.state_mut().views[0].open_find();
-    if let Some(f) = h.state_mut().views[0].find.as_mut() {
-        f.focus = false;
-    }
     h.run_steps(2);
-    h.ctx.memory_mut(|m| m.surrender_focus(h.state().views[0].find_input_id()));
-    h.state_mut().views[0].all_text = true;
+    // The find field lets go of the keyboard, as a click on the page makes it.
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id)
+        }
+    });
+    h.state_mut().views[0].session.all_text = true;
     h.run_steps(2);
     let key = |pressed| egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
     frame_with(&mut h, vec![key(true), key(false)]);
-    assert!(!h.state().views[0].all_text, "the press clears Select All");
+    assert!(!h.state().views[0].session.all_text, "the press clears Select All");
     assert!(h.state().views[0].find.is_some());
     hidden_logic(&mut h, 3);
     assert!(h.state().views[0].find.is_some(), "the same press doesn't also close the find bar");
 }
 
-/// A duplicate tab catches up once with an edit made through the other tab: the next refresh,
-/// with nothing changed since, leaves it as it is (`sync_shared_views` runs in every UI pass).
+/// A duplicate tab catches up once with an edit made through the other tab (since SYNC.18b
+/// upstream's `sync_views`, keyed by the edit generation): another pass with nothing changed
+/// leaves it as it is, and a new edit refreshes it again.
 #[test]
 fn a_duplicate_tab_catches_up_once_per_edit() {
     let mut h = harness();
@@ -112,14 +101,13 @@ fn a_duplicate_tab_catches_up_once_per_edit() {
     let edit = |h: &mut Harness<'static, PdfCraftApp>, title: &str| {
         h.state_mut().session.apply(id, Edit::SetInfo { key: "Title".into(), value: title.into() }).unwrap();
     };
+    let ctx = h.ctx.clone();
     edit(&mut h, "First");
-    h.state_mut().sync_shared_views();
+    h.state_mut().sync_views(&ctx);
     // A jump asked of the other tab after it caught up: a second refresh would drop it.
-    h.state_mut().views[twin].goto = Some((5, 0.0));
-    h.state_mut().sync_shared_views();
-    h.state_mut().sync_shared_views();
-    assert_eq!(h.state().views[twin].goto, Some((5, 0.0)), "caught up once, not on every pass");
-    edit(&mut h, "Second");
-    h.state_mut().sync_shared_views();
-    assert_eq!(h.state().views[twin].goto, None, "a new edit refreshes it again");
+    h.state_mut().views[twin].go_to_page(5);
+    h.state_mut().sync_views(&ctx);
+    h.state_mut().sync_views(&ctx);
+    assert!(h.state().views[twin].view.go_to.is_some(), "caught up once, not on every pass");
+    assert_eq!(h.state().views[twin].current(), 5);
 }

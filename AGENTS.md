@@ -82,6 +82,11 @@ this fork, not a copy of upstream's, and it changes only with the owner's approv
   Overlay fork", "This fork (…)"); upstream's changes are kept unless a deviation listed in the
   pull request says why not; every fork feature keeps its tests; FORK-CHANGES.md and the ROADMAP
   log record the result.
+- **Licence allowlist (fork addition).** `IJG` is allowed for code only, and only for
+  `jpeg-encoder 0.6.1` (pulled in by craft-libs' image codecs), as the owner approved in SYNC.18b:
+  `deny.toml` and `about.toml` accept it, NOTICE says "This software is based in part on the work of
+  the Independent JPEG Group.", and `licenses/jpeg-encoder-0.6.1/` (shipped in the Windows zip)
+  carries the crate's notices. It is not an asset licence and adds nothing else to the list.
 - **Gates.** Before every commit, the gates in §5 below, scoped to the crates touched. Tests that
   need translations run with `CRAFT_I18N_DIR` set to a storytold/craft-i18n checkout at the commit
   in `craft-i18n.rev`.

@@ -19,24 +19,21 @@ trailer << /Root 1 0 R >>
 /// The three-page document with the Bookmarks panel open and these bookmarks (parent, title,
 /// page), each added last under its parent.
 fn harness(bookmarks: &[(&[usize], &str, usize)]) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("pages.pdf", None, PAGES.to_vec()).expect("opens");
-        app.set_option("left", "closed").unwrap();
-        app.set_option("panel", "bookmarks").unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::inline_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "pages.pdf", None, PAGES.to_vec()).expect("opens");
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+        app.set_option(&egui::Context::default(), "panel", "bookmarks").unwrap();
         app
     });
     h.run_steps(4);
     for (parent, title, page) in bookmarks {
-        h.state_mut().apply_edit(Edit::AddBookmark {
-            parent: parent.to_vec(),
-            index: usize::MAX,
-            title: (*title).into(),
-            page: *page,
-            left: None,
-            top: None,
-        });
+        h.state_mut().apply_edit(
+            &egui::Context::default(),
+            Edit::AddBookmark { parent: parent.to_vec(), index: usize::MAX, title: (*title).into(), page: *page, left: None, top: None },
+        );
     }
     h.run_steps(4);
     h
@@ -161,11 +158,11 @@ fn a_selected_row_takes_the_selection_and_another_row_goes_alone() {
     // the selection.
     click(&mut h, "B", Modifiers::NONE);
     click(&mut h, "D", Modifiers::COMMAND);
-    let page = h.state().views[0].current;
+    let page = h.state().views[0].current();
     drag(&mut h, "A", "C", On::After);
     assert_eq!(outline(&h), "B,C,A,D");
     assert_eq!(selected(&h), [vec![2]]);
-    assert_eq!(h.state().views[0].current, page, "a drag doesn't go to the bookmark's page");
+    assert_eq!(h.state().views[0].current(), page, "a drag doesn't go to the bookmark's page");
 }
 
 /// A group across levels moves whole subtrees, and a bookmark under a selected one moves once.
@@ -215,9 +212,9 @@ fn a_place_the_bookmarks_cannot_go_takes_no_drop() {
     drag(&mut h, "A", "a1", On::Onto);
     assert_eq!(outline(&h), "A[a1,a2],B,C");
     assert_eq!(undo_label(&h), before, "no undo step");
-    assert!(!h.state().views[0].bookmarks.dragging(), "the drag is over");
+    assert!(!h.state().bookmark_drag_active(&h.ctx), "the drag is over");
     // The panel itself takes no drop there: the move is never asked for, so nothing is reported.
-    assert!(h.state().toast.is_none(), "{:?}", h.state().toast);
+    assert!(crate::support::shown_notice(&h).is_none(), "{:?}", crate::support::shown_notice(&h));
     // A group with a bookmark the target is under.
     click(&mut h, "B", Modifiers::NONE);
     click(&mut h, "A", Modifiers::COMMAND);
@@ -225,17 +222,17 @@ fn a_place_the_bookmarks_cannot_go_takes_no_drop() {
     assert_eq!(outline(&h), "A[a1,a2],B,C");
     assert_eq!(undo_label(&h), before);
     assert_eq!(selected(&h), [vec![0], vec![1]], "the selection stays");
-    assert!(h.state().toast.is_none(), "{:?}", h.state().toast);
+    assert!(crate::support::shown_notice(&h).is_none(), "{:?}", crate::support::shown_notice(&h));
     // Asked for all the same (as a stale preview could), the move is refused and says why.
     let id = h.state().views[0].id;
     let stamp = {
         let doc = h.state().session.get(id).unwrap();
         (doc.edit_generation(), std::sync::Arc::as_ptr(&doc.bytes).addr())
     };
-    h.state_mut().move_bookmarks_to(vec![vec![0]], vec![0, 0], 0, stamp);
+    h.state_mut().move_bookmarks_to(&egui::Context::default(), vec![vec![0]], vec![0, 0], 0, stamp);
     assert_eq!(outline(&h), "A[a1,a2],B,C");
     assert_eq!(undo_label(&h), before);
-    assert!(h.state().toast.as_ref().is_some_and(|(text, _)| text.contains("inside itself")), "{:?}", h.state().toast);
+    assert!(crate::support::shown_notice(&h).is_some_and(|text| text.contains("inside itself")), "{:?}", crate::support::shown_notice(&h));
 }
 
 #[test]
@@ -259,10 +256,10 @@ fn escape_and_a_release_outside_the_list_give_the_drag_up() {
     click(&mut h, "A", Modifiers::NONE);
     let at = aim(&h, "C", On::After);
     drag_to(&mut h, "A", at);
-    assert!(h.state().views[0].bookmarks.dragging());
+    assert!(h.state().bookmark_drag_active(&h.ctx));
     h.key_press(Key::Escape);
     h.run_steps(2);
-    assert!(!h.state().views[0].bookmarks.dragging(), "Escape ends the drag");
+    assert!(!h.state().bookmark_drag_active(&h.ctx), "Escape ends the drag");
     assert_eq!(selected(&h), [vec![0]], "and keeps the selection");
     release(&mut h, at);
     assert_eq!(outline(&h), "A,B,C,D");
@@ -271,7 +268,7 @@ fn escape_and_a_release_outside_the_list_give_the_drag_up() {
     release(&mut h, egui::pos2(300.0, 500.0));
     assert_eq!(outline(&h), "A,B,C,D");
     assert_eq!(undo_label(&h), before);
-    assert!(!h.state().views[0].bookmarks.dragging());
+    assert!(!h.state().bookmark_drag_active(&h.ctx));
 }
 
 /// A search hides the bookmarks between the ones it shows: nothing is dragged while it is on.
@@ -286,7 +283,7 @@ fn nothing_is_dragged_while_a_search_filters_the_list() {
     assert!(h.query_by_label("Beta").is_none(), "the search is filtering");
     let at = aim(&h, "Alpha", On::Before);
     drag_to(&mut h, "Alps", at);
-    assert!(!h.state().views[0].bookmarks.dragging(), "no drag starts");
+    assert!(!h.state().bookmark_drag_active(&h.ctx), "no drag starts");
     h.get_by_label("Clear the search to rearrange bookmarks");
     release(&mut h, at);
     assert_eq!(outline(&h), "Alpha,Beta,Alps");
@@ -312,7 +309,7 @@ fn resting_on_a_closed_bookmark_opens_it_without_touching_the_document() {
         h.step();
     }
     h.get_by_label("a1");
-    assert!(h.state().views[0].bookmarks.dragging(), "still dragging");
+    assert!(h.state().bookmark_drag_active(&h.ctx), "still dragging");
     assert_eq!(h.state().session.get(id).unwrap().edit_generation(), generation, "opening it wrote nothing");
     assert_eq!(undo_label(&h), undo);
     assert_eq!(outline(&h), "A[a1,a2],B,C");
@@ -337,7 +334,7 @@ fn a_drop_after_the_document_changed_moves_nothing() {
     // The outline changes underneath, as another tab or a script would change it.
     h.state_mut().session.apply(id, Edit::MoveBookmark { from: vec![1], to_parent: vec![], index: 2 }).unwrap();
     let before = outline(&h);
-    h.state_mut().move_bookmarks_to(vec![vec![2]], vec![], 0, stale);
+    h.state_mut().move_bookmarks_to(&egui::Context::default(), vec![vec![2]], vec![], 0, stale);
     assert_eq!(outline(&h), before, "nothing moved");
     assert_eq!(undo_label(&h).as_deref(), Some("Move bookmark"), "no group step");
     // A drag in flight ends when the panel sees the change.
@@ -345,10 +342,10 @@ fn a_drop_after_the_document_changed_moves_nothing() {
     let id = h.state().views[0].id;
     let at = aim(&h, "D", On::After);
     drag_to(&mut h, "A", at);
-    assert!(h.state().views[0].bookmarks.dragging());
-    h.state_mut().apply_edit(Edit::RenameBookmark { path: vec![1], title: "Renamed".into() });
+    assert!(h.state().bookmark_drag_active(&h.ctx));
+    h.state_mut().apply_edit(&egui::Context::default(), Edit::RenameBookmark { path: vec![1], title: "Renamed".into() });
     h.run_steps(2);
-    assert!(!h.state().views[0].bookmarks.dragging(), "the drag ended with the change");
+    assert!(!h.state().bookmark_drag_active(&h.ctx), "the drag ended with the change");
     release(&mut h, at);
     assert_eq!(outline(&h), "A,Renamed,C,D");
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Rename bookmark"));
@@ -360,7 +357,7 @@ fn a_click_on_a_draggable_row_still_selects_and_goes_there() {
     let mut h = harness(FLAT);
     click(&mut h, "C", Modifiers::NONE);
     assert_eq!(selected(&h), [vec![2]]);
-    assert_eq!(h.state().views[0].current, 2);
-    assert!(!h.state().views[0].bookmarks.dragging());
+    assert_eq!(h.state().views[0].current(), 2);
+    assert!(!h.state().bookmark_drag_active(&h.ctx));
     assert_eq!(outline(&h), "A,B,C,D");
 }

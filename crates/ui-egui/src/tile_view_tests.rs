@@ -14,14 +14,15 @@ const SIZE: Vec2 = vec2(2600.0, 1000.0);
 
 fn open(app: &mut PdfCraftApp, name: &str, pages: usize) -> DocId {
     let bytes = app.session.create_blank(612.0, 792.0, pages).unwrap();
-    app.open_bytes(name, None, bytes.as_ref().clone()).unwrap();
+    app.open_bytes(&egui::Context::default(), name, None, bytes.as_ref().clone()).unwrap();
     app.views.last().unwrap().id
 }
 
 fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(SIZE).build_eframe(move |_| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
+    let mut h = Harness::builder().with_size(SIZE).build_eframe(move |cc| {
+        crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
         setup(&mut app);
         app
     });
@@ -41,7 +42,7 @@ fn two_tiles() -> Harness<'static, PdfCraftApp> {
 #[derive(Clone, Debug, PartialEq)]
 struct Place {
     current: usize,
-    zoom: f32,
+    zoom: f64,
     fit: Fit,
     scroll: Vec2,
     back: Vec<usize>,
@@ -50,7 +51,7 @@ struct Place {
 
 fn place(h: &Harness<'static, PdfCraftApp>, tab: usize) -> Place {
     let v = &h.state().views[tab];
-    Place { current: v.current, zoom: v.zoom, fit: v.fit, scroll: v.last_scroll, back: v.back.clone(), forward: v.forward.clone() }
+    Place { current: v.current(), zoom: v.zoom(), fit: v.fit(), scroll: v.scroll_offset(), back: v.back.clone(), forward: v.forward.clone() }
 }
 
 fn close_enough(a: Vec2, b: Vec2) -> bool {
@@ -101,7 +102,7 @@ fn tiles_stand_side_by_side_in_columns_and_scroll_past_the_minimum_width() {
     assert!((a.top() - b.top()).abs() < 1.0, "one row, not a grid");
     assert!((a.width() - b.width()).abs() < 2.0, "equal columns");
     let two = a.width();
-    h.state_mut().set_option("panel", "none").ok();
+    h.state_mut().set_option(&egui::Context::default(), "panel", "none").ok();
     let id = open(h.state_mut(), "third.pdf", 3);
     h.run_steps(6);
     assert_eq!(h.state().views.last().map(|v| v.id), Some(id));
@@ -126,7 +127,7 @@ fn tiles_stand_side_by_side_in_columns_and_scroll_past_the_minimum_width() {
 #[test]
 fn tab_view_is_the_default_and_switching_closes_nothing() {
     let mut h = two_tiles();
-    assert_eq!(PdfCraftApp::new().layout_mode, ViewLayout::Tabs, "Tab View at every start");
+    assert_eq!(PdfCraftApp::for_unit_tests().layout_mode, ViewLayout::Tabs, "Tab View at every start");
     let id = h.state().views[0].id;
     let generation = h.state().session.get(id).unwrap().edit_generation();
     for layout in [ViewLayout::Tabs, ViewLayout::Tiles, ViewLayout::Tabs] {
@@ -136,9 +137,9 @@ fn tab_view_is_the_default_and_switching_closes_nothing() {
         assert_eq!(h.state().open_documents().len(), 2);
         assert_eq!(h.state().session.get(id).unwrap().edit_generation(), generation, "nothing reloaded or edited");
     }
-    assert!(h.state_mut().execute("view.tile_view"));
-    assert!(!h.state_mut().execute("view.tile_view"), "the arrangement already shown is disabled");
-    assert!(h.state_mut().execute("view.tab_view"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "view.tile_view"));
+    assert!(!h.state_mut().execute(&egui::Context::default(), "view.tile_view"), "the arrangement already shown is disabled");
+    assert!(h.state_mut().execute(&egui::Context::default(), "view.tab_view"));
     assert_eq!(h.state().layout_mode, ViewLayout::Tabs);
 }
 
@@ -263,9 +264,10 @@ fn the_middle_button_scrolls_the_hovered_tile_without_a_click() {
 #[test]
 fn a_touchpad_swipe_stays_in_its_own_tile() {
     // At a real frame rate: egui eases a swipe's motion over the frames after it.
-    let mut h = Harness::builder().with_size(SIZE).with_step_dt(1.0 / 60.0).build_eframe(|_| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
+    let mut h = Harness::builder().with_size(SIZE).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
+        crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
         open(&mut app, "left.pdf", 30);
         open(&mut app, "right.pdf", 30);
         app.set_view_layout(ViewLayout::Tiles);
@@ -299,7 +301,7 @@ fn a_touchpad_swipe_stays_in_its_own_tile() {
 #[test]
 fn a_click_on_another_tile_only_makes_it_active() {
     let mut h = two_tiles();
-    h.state_mut().set_option("quick", "ink").unwrap();
+    h.state_mut().set_option(&egui::Context::default(), "quick", "ink").unwrap();
     h.run_steps(2);
     let (left, right) = (h.state().views[0].id, h.state().views[1].id);
     let r = viewport(&h, 0);
@@ -354,7 +356,7 @@ fn page_point(h: &Harness<'static, PdfCraftApp>, tab: usize, x: f32, y: f32) -> 
 fn a_click_on_another_tile_doesnt_start_a_text_selection_there() {
     let mut h = harness(|app| {
         for name in ["left.pdf", "right.pdf"] {
-            app.open_bytes(name, None, text_pdf()).unwrap();
+            app.open_bytes(&egui::Context::default(), name, None, text_pdf()).unwrap();
         }
         app.set_view_layout(ViewLayout::Tiles);
     });
@@ -363,12 +365,12 @@ fn a_click_on_another_tile_doesnt_start_a_text_selection_there() {
     }
     for _ in 0..300 {
         h.run_steps(1);
-        if (0..2).all(|tab| h.state().views[tab].texts.contains_key(&0)) {
+        if (0..2).all(|tab| h.state().views[tab].session.texts.contains_key(&0)) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert!((0..2).all(|tab| h.state().views[tab].texts.contains_key(&0)), "the text layers are read");
+    assert!((0..2).all(|tab| h.state().views[tab].session.texts.contains_key(&0)), "the text layers are read");
     assert_eq!(h.state().active, Some(1));
     // The Select tool (the default) across "Page 1" in the left tile, which isn't active.
     let (from, to) = (page_point(&h, 0, 10.0, 160.0), page_point(&h, 0, 150.0, 160.0));
@@ -382,7 +384,7 @@ fn a_click_on_another_tile_doesnt_start_a_text_selection_there() {
 #[test]
 fn the_hand_tool_pans_another_tile_with_its_first_drag() {
     let mut h = two_tiles();
-    h.state_mut().set_option("quick", "hand").unwrap();
+    h.state_mut().set_option(&egui::Context::default(), "quick", "hand").unwrap();
     h.run_steps(2);
     let a = place(&h, 0);
     let r = viewport(&h, 0);
@@ -414,7 +416,7 @@ fn two_tiles_of_one_document_both_render() {
     // Closing either duplicate leaves the other where it was.
     let survivor = place(&h, 0);
     let key = h.state().views[1].key;
-    h.state_mut().tab_action(crate::tab_context::Action::Close(key.0));
+    h.state_mut().tab_action(&egui::Context::default(), crate::tab_context::Action::Close(key.0));
     h.run_steps(6);
     assert_eq!(h.state().views.len(), 1);
     let now = place(&h, 0);
@@ -445,7 +447,7 @@ fn the_tab_menu_switches_between_tab_and_tile_view() {
 #[test]
 fn the_wheel_over_the_overlay_wizard_moves_no_tile() {
     let mut h = two_tiles();
-    assert!(h.state_mut().execute("doc.overlay"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "doc.overlay"));
     h.run_steps(6);
     let (a, b) = (place(&h, 0), place(&h, 1));
     let centre = Rect::from_min_size(Pos2::ZERO, SIZE).center();

@@ -3,10 +3,23 @@
 use std::collections::HashSet;
 use std::sync::{Arc, mpsc};
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::file_filter::AddFilterAnyCase as _;
-use crate::{LeftPanel, PdfCraftApp, QuickTool, canvas::DocView, page_cursor::Layer, theme::Tokens, widgets};
-use egui::{Color32, Pos2, Stroke};
+use crate::{LeftPanel, PdfCraftApp, QuickTool, canvas::DocView, comments::PageMap};
+use craft::behavior::{CancelReason, Cursor, CursorIcon, DisplayOrder, ItemSource, Selection, geometry::turn_to_45, kurbo};
+use craft::host::{Host, PickRequest, Picked, Wake, WriteIntent};
+use craft::theme::variant::Tone;
+use craft::ui::{
+    buttons::Button,
+    canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer},
+    choice::{Checkbox, Segmented},
+    contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _},
+    form::{Field, SliderField},
+    list::{List, ListRow},
+    notices::Notice,
+    pickers::{Select, UnitSelect},
+    primitives::{Draw, PaintShape, StrokeWidth, TextRun, glyph},
+    runtime::env::UnitKind,
+    text::{NumberField, TextField},
+};
 use pdfcraft_cos::ObjRef;
 use pdfcraft_engine::{
     Document, Edit, Style,
@@ -17,7 +30,6 @@ use pdfcraft_engine::{
         units::{self, EIGHTHS, LengthUnit},
     },
 };
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Distance,
@@ -112,6 +124,16 @@ pub struct MeasureView {
     pub click_waits: usize,
     /// Saved measurements per edit generation, for the panel.
     listing: Option<(u64, Result<measure::Listing, String>)>,
+    /// SYNC.18b: where the pointer is over a page this pass (page, screen point), and where its
+    /// snap target is drawn: the notices and the target's name are shown there after the tool runs.
+    pointer: Option<(usize, egui::Pos2)>,
+    snap_at: Option<egui::Pos2>,
+    /// SYNC.18b: the tool saw the pointer on a page this pass.
+    hovered: bool,
+    /// SYNC.18b: a double press began the gesture: its release finishes a perimeter or area.
+    double: bool,
+    /// SYNC.18b: what wakes the window when a page's lines are read.
+    wake: Option<Wake>,
 }
 impl Default for MeasureView {
     fn default() -> Self {
@@ -152,6 +174,11 @@ impl Default for MeasureView {
             lines_read: 0,
             click_waits: 0,
             listing: None,
+            pointer: None,
+            snap_at: None,
+            hovered: false,
+            double: false,
+            wake: None,
         }
     }
 }
@@ -319,7 +346,7 @@ impl MeasureView {
 
     /// The drawn lines of `page` for snapping: read once on a worker per content generation and
     /// set of hidden layers, `Loading` until it is done.
-    fn snapping(&mut self, ctx: &egui::Context, doc: &Document, page: usize) -> Snapping<'_> {
+    fn snapping(&mut self, doc: &Document, page: usize) -> Snapping<'_> {
         let key = SnapKey::of(doc, page);
         match self.snappers.iter().position(|(k, _)| *k == key) {
             Some(i) => {
@@ -327,7 +354,7 @@ impl MeasureView {
                 self.snappers.insert(0, entry);
             }
             None => {
-                self.snappers.insert(0, (key, Lines::Loading(read_lines(ctx, doc, page))));
+                self.snappers.insert(0, (key, Lines::Loading(read_lines(self.wake.clone(), doc, page))));
                 self.lines_read = self.lines_read.saturating_add(1);
                 self.snappers.truncate(SNAPPERS);
             }
@@ -470,17 +497,20 @@ impl Snapper {
     }
 }
 
-/// Start reading `page`'s lines on a worker thread (in place on the web).
-fn read_lines(ctx: &egui::Context, doc: &Document, page: usize) -> mpsc::Receiver<Result<Snapper, String>> {
+/// Start reading `page`'s lines on a worker thread (in place on the web); `wake` wakes the window
+/// when they are in.
+fn read_lines(wake: Option<Wake>, doc: &Document, page: usize) -> mpsc::Receiver<Result<Snapper, String>> {
     let (tx, rx) = mpsc::channel();
-    let (bytes, password, ctx) = (doc.bytes.clone(), doc.password.clone(), ctx.clone());
+    let (bytes, password) = (doc.bytes.clone(), doc.password.clone());
     let hidden: HashSet<ObjRef> = doc.info.layers.iter().filter(|l| !l.visible).map(|l| ObjRef::new(l.id.0, l.id.1)).collect();
     let run = move || {
         let read = pdfcraft_engine::guard(|| Snapper::read(bytes, password.as_deref(), page, &hidden))
             .unwrap_or_else(|m| Err(crate::i18n::fmt(tl!("an internal error stopped it ({reason})"), &[("reason", &m)])));
         // The view may have moved on and dropped the receiver.
         let _ = tx.send(read);
-        ctx.request_repaint();
+        if let Some(wake) = &wake {
+            wake.wake();
+        }
     };
     #[cfg(not(target_arch = "wasm32"))]
     if std::thread::Builder::new().name("measure-snap".into()).spawn(run).is_err() {
@@ -492,8 +522,333 @@ fn read_lines(ctx: &egui::Context, doc: &Document, page: usize) -> mpsc::Receive
     rx
 }
 
+/// The Measure tools on a page: a click places a vertex, Enter or a double click finishes a
+/// perimeter or area, Shift turns the next vertex onto a 45-degree ray.
+///
+/// This fork (OV10, SYNC.18b): a point goes where the button is released, so a press held or
+/// moved a little still places one; it snaps to the page's drawn lines as the Overlay wizard
+/// does, and a placement while those lines load waits for them (`CLICK_WAIT`) rather than land
+/// unsnapped.
+pub(crate) struct MeasureTool<'a> {
+    view: &'a mut MeasureView,
+    doc: &'a Document,
+    pages: &'a PageMap<'a>,
+    tool: Tool,
+    units: crate::units::Unit,
+    author: String,
+    /// The pointer's page, point (user space) and snap kind of the last hover or press.
+    hover: Option<(usize, Point, Option<SnapKind>)>,
+    edit: Option<Edit>,
+}
+
+impl<'a> MeasureTool<'a> {
+    /// The tool for `tool` over `view`. A different tool than the last drops the measurement in
+    /// progress. `wake` wakes the window when a page's lines for snapping are read.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        view: &'a mut MeasureView,
+        doc: &'a Document,
+        pages: &'a PageMap<'a>,
+        tool: Tool,
+        units: crate::units::Unit,
+        author: &str,
+        _host: &Host,
+        wake: Wake,
+    ) -> Self {
+        if view.tool != Some(tool) {
+            view.cancel();
+            view.tool = Some(tool);
+        }
+        view.wake = Some(wake);
+        view.hovered = false;
+        Self { view, doc, pages, tool, units, author: author.into(), hover: None, edit: None }
+    }
+
+    /// The measurement the tool finished this pass, for the page body to apply.
+    pub(crate) fn take_edit(&mut self) -> Option<Edit> {
+        self.edit.take()
+    }
+
+    /// The page, user-space point and snap kind under `pos`, snapped to the drawing and turned
+    /// onto a 45-degree ray from the last vertex while Shift is held. `None` off the pages, and
+    /// `Some(None)` while the page's lines for snapping are still loading.
+    #[allow(clippy::type_complexity)]
+    fn locate(&mut self, pos: egui::Pos2, cx: &ToolContext<'_>, placed: bool) -> Option<Option<(usize, Point, Option<SnapKind>)>> {
+        let space = cx.space()?;
+        let screen = kurbo::Point::new(f64::from(pos.x), f64::from(pos.y));
+        let page = self.pages.page_at(screen)?;
+        let displayed = self.pages.to_page(page, screen)?;
+        let mut point = self.pages.to_user(page, displayed);
+        self.view.hovered = true;
+        self.view.pointer = Some((page, pos));
+        self.view.snap_at = None;
+        let mut snap = None;
+        if self.view.snap_enabled {
+            let [vx, vy] = self.doc.measurement_to_view(page, point).ok()?;
+            let zoom = space.view.zoom.max(1e-6);
+            // A point `sensitivity` pixels from the pointer: the snapping reach, in any frame.
+            let reach = self.doc.measurement_to_user(page, [vx + self.view.sensitivity / zoom, vy]).unwrap_or(point);
+            match snap_to_lines(self.view, self.doc, page, Reach { point, reach, placed }) {
+                Some(Some((p, kind))) => {
+                    point = p;
+                    snap = Some(kind);
+                }
+                Some(None) => {}
+                None => {
+                    self.view.snapped = None;
+                    return Some(None);
+                }
+            }
+        }
+        if cx.mods.shift
+            && self.view.page == Some(page)
+            && let Some(last) = self.view.points.last()
+        {
+            let turned = turn_to_45(kurbo::Point::new(last[0], last[1]), kurbo::Point::new(point[0], point[1]));
+            point = [turned.x, turned.y];
+        }
+        self.view.snapped = snap.map(|kind| (point, kind));
+        self.view.snapped_on = Some(page);
+        if snap.is_some() {
+            self.view.snap_at = self.pages.to_screen(page, self.pages.to_doc(page, point));
+        }
+        Some(Some((page, point, snap)))
+    }
+
+    /// The vertices placed, and the pointer's point as the next one when `with_hover`.
+    fn vertices(&self, with_hover: bool) -> Vec<Point> {
+        let mut points = self.view.points.clone();
+        if with_hover
+            && let Some((page, p, _)) = self.hover
+            && self.view.page == Some(page)
+            && points.last().is_none_or(|last| measure::distance(*last, p) > 1e-6)
+        {
+            points.push(p);
+        }
+        points
+    }
+
+    /// The live reading of the vertices with the pointer's point as the next one.
+    fn refresh_reading(&mut self) {
+        if self.view.page.is_none() || self.view.points.is_empty() {
+            return;
+        }
+        let points = self.vertices(true);
+        if let Some(scale) = &self.view.scale {
+            match measure::reading(self.tool.kind(), &points, scale) {
+                Ok(reading) => self.view.reading = Some(reading),
+                Err(e) => self.view.error = Some(e.to_string()),
+            }
+        }
+    }
+
+    fn finish(&mut self, page: usize) {
+        finish(self.view, &mut self.edit, self.doc, page, self.tool, &self.author, self.units);
+    }
+
+    /// The pointer is at `pos` with nothing pressed, or a point is placed there (`placed`).
+    fn at(&mut self, pos: egui::Pos2, cx: &ToolContext<'_>, placed: bool) {
+        if !self.doc.editable() {
+            // Without a readable object graph there is nothing to measure against (this fork,
+            // OV10: said at the pointer instead of ignoring clicks silently).
+            self.view.hovered = true;
+            if let Some(page) = cx.space().and_then(|_| self.pages.page_at(kurbo::Point::new(f64::from(pos.x), f64::from(pos.y)))) {
+                self.view.pointer = Some((page, pos));
+            }
+            return;
+        }
+        match self.locate(pos, cx, placed) {
+            None => self.hover = None,
+            // Never a silent unsnapped point: a click that waited `CLICK_WAIT` for the lines in
+            // vain places none, and the pointer says why; Snap to drawing off places points at once.
+            Some(None) => self.hover = None,
+            Some(Some((page, point, snap))) => {
+                self.hover = Some((page, point, snap));
+                if placed {
+                    // An area closes on a click within 6 pixels of its first vertex.
+                    let closes = self.tool == Tool::Area
+                        && self.view.points.len() >= 3
+                        && self
+                            .view
+                            .points
+                            .first()
+                            .and_then(|first| self.pages.to_screen(page, self.pages.to_doc(page, *first)))
+                            .is_some_and(|first| first.distance(pos) <= 6.0);
+                    place(self.view, &mut self.edit, self.doc, Click { page, tool: self.tool, point, closes }, &self.author, self.units);
+                    if std::mem::take(&mut self.view.double)
+                        && matches!(self.tool, Tool::Perimeter | Tool::Area)
+                        && self.view.page == Some(page)
+                        && !self.view.points.is_empty()
+                    {
+                        self.finish(page);
+                    }
+                }
+            }
+        }
+        self.refresh_reading();
+    }
+}
+
+impl CanvasTool for MeasureTool<'_> {
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        // The point goes where the button is let go (this fork, OV10).
+        self.view.double = pointer.clicks == 2;
+        self.at(pointer.pos, cx, false);
+        ToolAction::Done
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.at(pointer.pos, cx, false);
+    }
+
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.at(pointer.pos, cx, true);
+    }
+
+    fn hover(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.at(pointer.pos, cx, false);
+    }
+
+    fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
+        self.view.double = false;
+        self.hover = None;
+    }
+
+    fn claims(&self) -> ToolClaims {
+        // Backspace removes a vertex only while there is one; otherwise it stays the app's.
+        if self.view.points.is_empty() { ToolClaims::NONE } else { ToolClaims::NONE.deletes() }
+    }
+
+    fn key(&mut self, key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
+        match key {
+            ToolKey::Submit => match self.view.page {
+                Some(page) if matches!(self.tool, Tool::Perimeter | Tool::Area) && !self.view.points.is_empty() => {
+                    self.finish(page);
+                    true
+                }
+                _ => false,
+            },
+            ToolKey::Delete { forward: false, .. } => {
+                let popped = self.view.points.pop().is_some();
+                self.refresh_reading();
+                popped
+            }
+            // Escape takes one step back per press (`PdfCraftApp::escape_step`, this fork OV11):
+            // the points in progress first.
+            ToolKey::Cancel if !self.view.points.is_empty() => {
+                self.view.cancel();
+                self.hover = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        let Some(style) = cx.style() else { return };
+        let accent = style.color(style.tokens.color.accent.solid);
+        let good = style.color(style.tokens.color.status.good.solid);
+        let at = |page: usize, p: Point| self.pages.to_screen(page, self.pages.to_doc(page, p));
+        // The pointer's target, before the first point too (this fork, OV10).
+        if let Some((page, p, snap)) = self.hover
+            && let Some(pos) = at(page, p)
+        {
+            match snap {
+                Some(_) => draw.stroke(&PaintShape::Circle(pos, 6.0), StrokeWidth::Thin, good),
+                None if self.view.points.is_empty() => draw.stroke(&PaintShape::Circle(pos, 3.0), StrokeWidth::Thin, accent),
+                None => {}
+            }
+        }
+        let Some(page) = self.view.page else { return };
+        if self.view.points.is_empty() {
+            return;
+        }
+        let positions: Vec<egui::Pos2> = self.vertices(cx.pointer.is_some()).iter().filter_map(|&p| at(page, p)).collect();
+        draw.stroke(&PaintShape::Path(positions.clone()), StrokeWidth::Medium, accent);
+        if self.tool == Tool::Area
+            && let (Some(a), Some(b)) = (positions.first(), positions.last())
+        {
+            draw.stroke(&PaintShape::Path(vec![*b, *a]), StrokeWidth::Medium, accent);
+        }
+        let side = draw.width(StrokeWidth::Heavy);
+        for &p in &positions {
+            draw.fill(&glyph::dot(p, side), accent);
+        }
+        if let Some((hover_page, hover_point, _)) = self.hover.filter(|(p, ..)| *p == page)
+            && let Some(at) = at(hover_page, hover_point)
+            && let Some(reading) = &self.view.reading
+        {
+            let at = at + egui::vec2(12.0, 12.0);
+            let rect = egui::Rect::from_min_size(at, egui::vec2((cx.rect.right() - at.x).max(0.0), 24.0));
+            draw.text(rect, &TextRun::new(reading.label.clone()).color(accent));
+        }
+    }
+
+    fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
+        Cursor::System(CursorIcon::Crosshair)
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the Measure panel's Apply scale and Export commands")
+    }
+}
+
+/// This fork (OV10, SYNC.18b): what the Measure tools show beside the pointer, after the tool ran
+/// in this pass: the snap target's name, and why a click placed or kept nothing (or that the
+/// drawing is still being read). Labels, not painted text, so assistive technology and tests read
+/// them. The current page's lines are read before the pointer gets there.
+pub(crate) fn overlay(ui: &egui::Ui, state: &mut MeasureView, doc: &Document, current: usize, wake: &Wake) {
+    if state.wake.is_none() {
+        state.wake = Some(wake.clone());
+    }
+    if !state.hovered {
+        // The pointer left the pages, or a window covers them: no target here any more.
+        state.pointer = None;
+        state.snapped = None;
+        state.snapped_on = None;
+        state.snap_at = None;
+        if state.snap_enabled && doc.editable() {
+            let _ = state.snapping(doc, current);
+        }
+        return;
+    }
+    let Some((page, pos)) = state.pointer else { return };
+    let editable = doc.editable();
+    let loading = editable && state.snap_enabled && state.snapping_loading();
+    let text = if !editable {
+        Some(doc.read_only_reason.clone().unwrap_or_else(|| tl!("This document can't be read for measuring.").to_string()))
+    } else if loading {
+        Some(tl!("Reading the drawing for snapping…").to_string())
+    } else {
+        match &state.notice {
+            Some((p, text)) if *p == page => Some(text.clone()),
+            _ if !doc.allows_annotation() => Some(tl!("This PDF doesn't allow comments, so measurements and scales can't be saved.").to_string()),
+            _ => None,
+        }
+    };
+    if let Some(text) = text {
+        notice(ui, pos, &text);
+    }
+    if let (Some((_, kind)), Some(at)) = (state.snapped, state.snap_at) {
+        let label = tl!(match kind {
+            SnapKind::Endpoint => "Endpoint",
+            SnapKind::Midpoint => "Midpoint",
+            SnapKind::Intersection => "Intersection",
+            SnapKind::Path => "Path",
+        });
+        egui::Area::new(ui.scope_id().with("measure-snap"))
+            .order(egui::Order::Tooltip)
+            .interactable(false)
+            .pivot(egui::Align2::LEFT_BOTTOM)
+            .fixed_pos(at + egui::vec2(10.0, -10.0))
+            .show(ui.ctx(), |ui| {
+                craft::ui::display::Text::new(label.to_string()).show(ui);
+            });
+    }
+}
+
 /// A message at the pointer: why a click placed or kept nothing, or that snapping is loading.
-fn notice(ui: &egui::Ui, at: Pos2, text: &str) {
+fn notice(ui: &egui::Ui, at: egui::Pos2, text: &str) {
     egui::Area::new(ui.scope_id().with("measure-notice"))
         .order(egui::Order::Tooltip)
         .interactable(false)
@@ -501,191 +856,11 @@ fn notice(ui: &egui::Ui, at: Pos2, text: &str) {
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width(320.0);
-                ui.label(text);
+                craft::ui::display::Text::new(text.to_owned()).show(ui);
             });
         });
 }
-/// The Measure tools' own clicks this frame: those of a press nobody holds.
-#[derive(Clone, Copy)]
-pub(crate) struct Clicks {
-    pub single: bool,
-    pub double: bool,
-    /// This fork (OV10): the primary button let go after a drag, which places a point too.
-    pub released: bool,
-}
 
-impl Clicks {
-    /// `resp`'s clicks, when the press is the tool's (`free`).
-    pub(crate) fn of(resp: &egui::Response, free: bool) -> Self {
-        Clicks {
-            single: free && resp.clicked(),
-            double: free && resp.double_clicked(),
-            released: free && resp.drag_stopped_by(egui::PointerButton::Primary),
-        }
-    }
-}
-
-pub(crate) fn page_input(
-    ui: &egui::Ui,
-    clicks: Clicks,
-    doc: &Document,
-    view: &mut DocView,
-    cx: &crate::comments::PageCx<'_>,
-    tool: Tool,
-    units: crate::units::Unit,
-) {
-    let page = cx.page;
-    let xf = cx.xf;
-    let author = &cx.prefs.author;
-    let Some(info) = doc.info.pages.get(page) else { return };
-    // Not through a window drawn over the page, such as the Overlay wizard (this fork, OV11): the
-    // page pointer already leaves those out.
-    let pos = cx.ptr.within(xf.rect);
-    let current = view.current;
-    let state = &mut view.measure;
-    if !doc.editable() {
-        // Without a readable object graph there is nothing to measure against (this fork, OV10:
-        // said at the pointer instead of ignoring clicks silently).
-        if let Some(pos) = pos {
-            let reason = doc.read_only_reason.as_deref().unwrap_or(tl!("This document can't be read for measuring."));
-            notice(ui, pos, reason);
-        }
-        return;
-    }
-    if state.tool != Some(tool) {
-        state.cancel();
-        state.tool = Some(tool);
-    }
-    // Keys belong to a focused text field (the label, unit or viewport name) when there is one.
-    // Escape is not read here: `PdfCraftApp::escape_step` takes one step back per press.
-    let typing = ui.ctx().egui_wants_keyboard_input();
-    let screen = |p: Point| {
-        let v = info.user_to_view(p[0] as f32, p[1] as f32);
-        xf.norm_to_screen(v[0] / xf.pw, v[1] / xf.ph)
-    };
-    let mut hover = None;
-    let mut snap = None;
-    if pos.is_none() && state.snap_enabled && page == current {
-        // Read the current page's lines before the pointer gets there.
-        let ctx = ui.ctx().clone();
-        let _ = state.snapping(&ctx, doc, page);
-    }
-    if let Some(pos) = pos {
-        view.cursor.claim(Layer::ToolArea, egui::CursorIcon::Crosshair);
-        let (vx, vy) = xf.screen_to_view(pos);
-        let [x, y] = info.view_to_user(vx, vy);
-        let mut point = [f64::from(x), f64::from(y)];
-        let mut loading = false;
-        // A press held past egui's click time, or moved more than a few pixels, isn't a click:
-        // the point goes where the button is released (this fork, OV10). Once per release.
-        let placed = clicks.single || clicks.released;
-        if state.snap_enabled {
-            let pixels_per_unit = f64::from((xf.rect.width() / xf.pw).max(1e-6));
-            // A point `sensitivity` pixels from the pointer: the snapping reach, in any frame.
-            let reach = doc.measurement_to_user(page, [f64::from(vx) + state.sensitivity / pixels_per_unit, f64::from(vy)]).unwrap_or(point);
-            match snap_to_lines(state, ui.ctx(), doc, page, Reach { point, reach, placed }) {
-                Some(Some((p, kind))) => {
-                    point = p;
-                    snap = Some(kind);
-                }
-                Some(None) => {}
-                None => loading = true,
-            }
-        }
-        if ui.input(|i| i.modifiers.shift)
-            && let Some(last) = state.points.last()
-        {
-            point = measure::snap::constrain(*last, point);
-        }
-        hover = Some(point);
-        state.snapped = snap.map(|kind| (point, kind));
-        state.snapped_on = Some(page);
-        if loading {
-            // Never a silent unsnapped point: a click that waited `CLICK_WAIT` for the lines in
-            // vain places none and says why; Snap to drawing off places points at once.
-            notice(ui, pos, tl!("Reading the drawing for snapping…"));
-        } else if placed {
-            // An area closes on a click within 6 pixels of its first vertex.
-            let closes =
-                tool == Tool::Area && state.points.len() >= 3 && state.points.first().is_some_and(|first| screen(*first).distance(pos) <= 6.0);
-            place(state, &mut view.pending_edit, doc, Click { page, tool, point, closes }, author, units);
-        }
-        let allowed = doc.allows_annotation();
-        match &state.notice {
-            Some((p, text)) if *p == page && !loading => notice(ui, pos, text),
-            _ if !allowed && !loading => notice(ui, pos, tl!("This PDF doesn't allow comments, so measurements and scales can't be saved.")),
-            _ => {}
-        }
-    } else if state.snapped_on == Some(page) {
-        // The pointer left this page, or a window covers it: no target here any more.
-        state.snapped = None;
-        state.snapped_on = None;
-    }
-    // The pointer's target, before the first point too (this fork, OV10).
-    let stroke = Stroke::new(1.5, Color32::from_rgb(0, 120, 214));
-    if let Some(p) = hover {
-        match snap {
-            Some(kind) => {
-                ui.painter().circle_stroke(screen(p), 6.0, Stroke::new(1.0, Color32::from_rgb(46, 158, 92)));
-                let label = tl!(match kind {
-                    SnapKind::Endpoint => "Endpoint",
-                    SnapKind::Midpoint => "Midpoint",
-                    SnapKind::Intersection => "Intersection",
-                    SnapKind::Path => "Path",
-                });
-                // A label (not painted text), so assistive technology and tests read it too.
-                egui::Area::new(ui.scope_id().with("measure-snap"))
-                    .order(egui::Order::Tooltip)
-                    .interactable(false)
-                    .pivot(egui::Align2::LEFT_BOTTOM)
-                    .fixed_pos(screen(p) + egui::vec2(10.0, -10.0))
-                    .show(ui.ctx(), |ui| ui.label(egui::RichText::new(label).font(crate::theme::regular(11.0)).color(stroke.color)));
-            }
-            None if state.points.is_empty() => {
-                ui.painter().circle_stroke(screen(p), 3.0, stroke);
-            }
-            None => {}
-        }
-    }
-    if state.page == Some(page) && !state.points.is_empty() {
-        let double = clicks.double;
-        if (double || !typing && cx.keys.pressed(ui.ctx(), egui::Key::Enter)) && matches!(tool, Tool::Perimeter | Tool::Area) {
-            finish(state, &mut view.pending_edit, doc, page, tool, author, units);
-        }
-        if !typing && cx.keys.pressed(ui.ctx(), egui::Key::Backspace) {
-            state.points.pop();
-        }
-        let mut points = state.points.clone();
-        if let Some(p) = hover
-            && points.last().is_none_or(|last| measure::distance(*last, p) > 1e-6)
-        {
-            points.push(p);
-        }
-        if let Some(scale) = &state.scale {
-            match measure::reading(tool.kind(), &points, scale) {
-                Ok(reading) => state.reading = Some(reading),
-                Err(e) => state.error = Some(e.to_string()),
-            }
-        }
-        let positions: Vec<Pos2> = points.iter().map(|&p| screen(p)).collect();
-        for pair in positions.windows(2) {
-            if let [a, b] = pair {
-                ui.painter().line_segment([*a, *b], stroke);
-            }
-        }
-        if tool == Tool::Area
-            && let (Some(a), Some(b)) = (positions.first(), positions.last())
-        {
-            ui.painter().line_segment([*a, *b], stroke);
-        }
-        for &p in &positions {
-            ui.painter().circle_filled(p, 3.0, stroke.color);
-        }
-        if let (Some(p), Some(reading)) = (hover, &state.reading) {
-            ui.painter().text(screen(p) + egui::vec2(12.0, 12.0), egui::Align2::LEFT_TOP, &reading.label, crate::theme::semibold(12.0), stroke.color);
-        }
-    }
-}
 /// A point to snap: where the pointer is (user space), a point `sensitivity` pixels from it (the
 /// reach), and whether a point is placed there this frame.
 struct Reach {
@@ -697,16 +872,16 @@ struct Reach {
 /// Snap `at` to the page's drawn lines (this fork, OV10.2: read on a worker, as the Overlay
 /// wizard snaps), noting in `state.error` why snapping is limited. `None` while the lines are
 /// still loading; a point being placed waits for them first (up to `CLICK_WAIT`).
-fn snap_to_lines(state: &mut MeasureView, ctx: &egui::Context, doc: &Document, page: usize, at: Reach) -> Option<Option<(Point, SnapKind)>> {
+fn snap_to_lines(state: &mut MeasureView, doc: &Document, page: usize, at: Reach) -> Option<Option<(Point, SnapKind)>> {
     let Reach { point, reach, placed } = at;
     let snaps = state.snaps;
     #[cfg(not(target_arch = "wasm32"))]
-    if placed && matches!(state.snapping(ctx, doc, page), Snapping::Loading) {
+    if placed && matches!(state.snapping(doc, page), Snapping::Loading) {
         state.wait_for_lines(doc, page);
     }
     #[cfg(target_arch = "wasm32")]
     let _ = placed;
-    let (hit, error) = match state.snapping(ctx, doc, page) {
+    let (hit, error) = match state.snapping(doc, page) {
         Snapping::Loading => return None,
         Snapping::Failed(e) => (None, Some(crate::i18n::fmt(tl!("Snapping isn't available on this page: {reason}"), &[("reason", e)]))),
         Snapping::Ready(s) => {
@@ -725,7 +900,6 @@ fn snap_to_lines(state: &mut MeasureView, ctx: &egui::Context, doc: &Document, p
     }
     Some(hit)
 }
-
 /// A click (or release) on the page, where it snapped to.
 struct Click {
     page: usize,
@@ -819,29 +993,44 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
     }));
     state.cancel();
 }
-pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    egui::ScrollArea::vertical().id_salt("measure-panel").show(ui, |ui| panel_body(app, ui, t));
+/// The unit select's entry for a page unit.
+fn unit_kind(unit: PageUnit) -> UnitKind {
+    match unit {
+        PageUnit::Pt => UnitKind::Points,
+        PageUnit::In => UnitKind::Inches,
+        PageUnit::Mm => UnitKind::Millimetres,
+        PageUnit::Cm => UnitKind::Centimetres,
+    }
 }
+
+/// The page unit a unit select entry stands for.
+fn page_unit_of_kind(kind: UnitKind) -> Option<PageUnit> {
+    PageUnit::ALL.into_iter().find(|u| unit_kind(*u) == kind)
+}
+
 /// Draw the measurement panel: tool selection, scale calibration, snapping and the current reading.
-fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    crate::widgets::begin_dialog(ui);
+pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let Some((index, id)) = app.active_ids() else {
-        ui.label(tl!("Open a PDF to measure it."));
+        Notice::new(Tone::Info, tl!("Open a PDF to measure it.")).show(ui);
         return;
     };
+    let current = match app.quick_tool {
+        QuickTool::Measure(t) => Some(t),
+        _ => None,
+    };
     let mut tool = None;
-    ui.horizontal(|ui| {
-        for (label, value) in [("Distance", Tool::Distance), ("Perimeter", Tool::Perimeter), ("Area", Tool::Area)] {
-            if ui.selectable_label(app.quick_tool == QuickTool::Measure(value), tl!(label)).clicked() {
-                tool = Some(value);
-            }
-        }
-    });
+    let tools = [Entry::new(Tool::Distance, tl!("Distance")), Entry::new(Tool::Perimeter, tl!("Perimeter")), Entry::new(Tool::Area, tl!("Area"))];
+    let picked = Segmented::new(tl!("Measure"), Bind::given(current.unwrap_or(Tool::Distance)), &tools).show(ui);
+    if let Some(t) = picked.value().copied()
+        && Some(t) != current
+    {
+        tool = Some(t);
+    }
     let Some(doc) = app.session.get(id) else { return };
     let units = app.units;
-    let page = app.views[index].current;
+    let page = app.views[index].current();
     let info = doc.info.pages.get(page).cloned();
-    let state = &mut app.views[index].measure;
+    let state = &mut app.views[index].session.measure;
     if state.listing.as_ref().is_none_or(|(g, _)| *g != doc.edit_generation()) {
         state.listing = Some((doc.edit_generation(), doc.measurements()));
     }
@@ -869,40 +1058,34 @@ fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
         state.system = system_of(unit_choice(state)).unwrap_or(state.system);
         sync_ratio_text(state, units);
     }
-    ui.label(tl!("Click vertices. Enter or double-click finishes a perimeter or area. Click the first point to close an area."));
-    ui.label(tl!("Shift constrains to 45 degrees. Backspace removes a vertex. Escape cancels."));
-    ui.separator();
-    ui.label(tl!("Measurement information"));
+    Notice::new(Tone::Neutral, tl!("Click vertices. Enter or double-click finishes a perimeter or area. Click the first point to close an area."))
+        .lines([tl!("Shift constrains to 45 degrees. Backspace removes a vertex. Escape cancels.")])
+        .show(ui);
     if let Some(reading) = &state.reading {
-        ui.label(egui::RichText::new(&reading.label).strong());
-        ui.label(format!("X: {:.3}   Y: {:.3}", reading.delta_x, reading.delta_y));
-        ui.label(format!("{}: {:.2}°", tl!("Angle"), reading.angle));
+        let mut lines = vec![format!("X: {:.3}   Y: {:.3}", reading.delta_x, reading.delta_y), format!("{}: {:.2}°", tl!("Angle"), reading.angle)];
         if let Some(scale) = &state.scale {
-            ui.label(&scale.ratio);
+            lines.push(scale.ratio.clone());
         }
+        Notice::new(Tone::Neutral, reading.label.clone()).lines(lines).show(ui);
     } else {
-        ui.label(tl!("Click the first point to begin."));
+        Notice::new(Tone::Neutral, tl!("Click the first point to begin.")).show(ui);
     }
     // What the pointer shows on the page, here too (this fork, OV10).
-    let notice_color = Color32::from_rgb(190, 120, 30);
     let restricted = tl!("This PDF doesn't allow comments, so measurements and scales can't be saved.");
     if !doc.allows_annotation() {
-        ui.colored_label(notice_color, restricted);
+        Notice::new(Tone::Warn, restricted).show(ui);
     }
     if let Some((_, notice)) = state.notice.as_ref().filter(|(_, n)| n != restricted) {
-        ui.colored_label(notice_color, notice);
+        Notice::new(Tone::Warn, notice.clone()).show(ui);
     }
-    ui.horizontal(|ui| {
-        let label = ui.label(tl!("Label"));
-        ui.add(crate::widgets::line(&mut state.label).id(egui::Id::unique("measure-label")).desired_width(130.0).char_limit(128))
-            .labelled_by(label.id);
+    Field::new(tl!("Label")).id_salt("measure-label").show(ui, |ui, _| {
+        TextField::new(tl!("Label"), Bind::bound(&mut state.label)).limit(128).show(ui);
     });
-    ui.separator();
-    // While the drawing is read for snapping, it says so on this row: a row of its own would come
-    // and go and move everything below it under the pointer (FIX.1).
+    // While the drawing is read for snapping, it says so beside the checkbox: a row of its own
+    // would come and go and move everything below it under the pointer (this fork, FIX.1).
     let loading = state.snap_enabled && state.snapping_loading();
     ui.horizontal(|ui| {
-        ui.add(widgets::checkbox(&mut state.snap_enabled, tl!("Snap to drawing")));
+        Checkbox::new(Bind::bound(&mut state.snap_enabled)).label(tl!("Snap to drawing")).show(ui);
         if loading {
             ui.spinner();
             // One line, cut short in a narrow panel: the full text shows on hover.
@@ -910,17 +1093,12 @@ fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
         }
     });
     if state.snap_enabled {
-        ui.horizontal(|ui| {
-            ui.add(widgets::checkbox(&mut state.snaps.endpoints, tl!("Endpoints")));
-            ui.add(widgets::checkbox(&mut state.snaps.midpoints, tl!("Midpoints")));
-        });
-        ui.horizontal(|ui| {
-            ui.add(widgets::checkbox(&mut state.snaps.intersections, tl!("Intersections")));
-            ui.add(widgets::checkbox(&mut state.snaps.paths, tl!("Paths")));
-        });
-        ui.add(egui::Slider::new(&mut state.sensitivity, 1.0..=20.0).text(tl!("Sensitivity")));
+        Checkbox::new(Bind::bound(&mut state.snaps.endpoints)).label(tl!("Endpoints")).show(ui);
+        Checkbox::new(Bind::bound(&mut state.snaps.midpoints)).label(tl!("Midpoints")).show(ui);
+        Checkbox::new(Bind::bound(&mut state.snaps.intersections)).label(tl!("Intersections")).show(ui);
+        Checkbox::new(Bind::bound(&mut state.snaps.paths)).label(tl!("Paths")).show(ui);
+        SliderField::new(tl!("Sensitivity"), Bind::bound(&mut state.sensitivity), 1.0..=20.0).show(ui);
     }
-    ui.separator();
     // The drawing scale as one equation (this fork, MEASURE.1); "1:N" or a common scale fills it
     // and applies at once.
     let mut chosen = None;
@@ -933,68 +1111,81 @@ fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
         state.ratio_label = None;
     }
     // Two-point calibration is its own step: two clicks on the page, then the actual distance.
-    ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new(tl!("Two-point calibration")).strong());
-        if ui.button(tl!("Calibrate from two points")).clicked() {
-            tool = Some(Tool::Calibrate);
-        }
-    });
-    if state.calibrating() {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(egui::RichText::new(tl!("Type the real distance between the two points.")).strong());
-        });
+    if Button::new(tl!("Calibrate from two points")).show(ui).clicked() {
+        tool = Some(Tool::Calibrate);
     }
-    ui.add(widgets::checkbox(&mut state.whole_page, tl!("Entire page")));
+    if state.calibrating() {
+        Notice::new(Tone::Info, tl!("Type the real distance between the two points.")).show(ui);
+    }
+    Checkbox::new(Bind::bound(&mut state.whole_page)).label(tl!("Entire page")).show(ui);
     if !state.whole_page {
-        ui.label(tl!("Viewport rectangle in page points (x, y, width, height)"));
-        for (i, name) in ["X", "Y", "Width", "Height"].iter().enumerate() {
+        Notice::new(Tone::Neutral, tl!("Viewport rectangle in page points (x, y, width, height)")).show(ui);
+        for (i, name) in [tl!("X"), tl!("Y"), tl!("Width"), tl!("Height")].into_iter().enumerate() {
             if let Some(v) = state.rect.get_mut(i) {
-                ui.add(egui::DragValue::new(v).range(0.0..=1e9).prefix(format!("{}: ", tl!(name))));
+                let mut value = Some(*v);
+                NumberField::new(name, Bind::bound(&mut value)).range(0.0..=1e9).show(ui);
+                *v = value.unwrap_or(*v);
             }
         }
     }
-    ui.horizontal(|ui| {
-        let viewport = ui.label(tl!("Viewport"));
-        ui.add(crate::widgets::line(&mut state.name).desired_width(130.0).char_limit(128)).labelled_by(viewport.id);
+    Field::new(tl!("Viewport")).id_salt("measure-viewport").show(ui, |ui, _| {
+        TextField::new(tl!("Viewport"), Bind::bound(&mut state.name)).limit(128).show(ui);
     });
-    // This fork (MEASURE.UI.1): Apply scale is the panel's primary action, so it looks like the
-    // app's other primary buttons (the Comments panel's Save): the accent with white text. Only
-    // when it can be used: disabled, it stays the neutral button egui fades, as before.
-    let allowed = doc.allows_annotation();
-    let button = if allowed {
-        egui::Button::new(egui::RichText::new(tl!("Apply scale")).color(Color32::WHITE)).fill(t.accent).corner_radius(12)
-    } else {
-        egui::Button::new(tl!("Apply scale"))
-    };
-    let apply = ui.add_enabled(allowed, button).clicked();
+    // Apply scale is the panel's primary action (this fork, MEASURE.UI.1).
+    let apply = Button::new(tl!("Apply scale")).variant(craft::theme::variant::Variant::PRIMARY).enabled(doc.allows_annotation()).show(ui).clicked();
     if let Some(error) = &state.error {
-        ui.colored_label(Color32::from_rgb(190, 50, 50), error);
+        Notice::new(Tone::Bad, error.clone()).show(ui);
     }
-    ui.separator();
     let mut select = None;
     match state.listing.as_ref().map(|(_, l)| l) {
         None => {}
         Some(Ok(listing)) => {
-            ui.label(format!("{}: {}", tl!("Saved measurements"), listing.measurements.len()));
+            Notice::new(Tone::Neutral, crate::i18n::fmt(tl!("Saved measurements: {n}"), &[("n", &listing.measurements.len().to_string())])).show(ui);
             if !listing.unsupported.is_empty() {
-                let reasons: Vec<String> =
-                    listing.unsupported.iter().map(|u| format!("{} {}: {}", tl!("Page"), u.page.saturating_add(1), u.reason)).collect();
-                ui.colored_label(Color32::from_rgb(190, 120, 30), format!("{}: {}", tl!("Unsupported measurements"), listing.unsupported.len()))
-                    .on_hover_text(reasons.join("\n"));
+                let reasons: Vec<String> = listing
+                    .unsupported
+                    .iter()
+                    .map(|u| {
+                        crate::i18n::fmt(tl!("Page {page}: {reason}"), &[("page", &u.page.saturating_add(1).to_string()), ("reason", &u.reason)])
+                    })
+                    .collect();
+                Notice::new(Tone::Warn, crate::i18n::fmt(tl!("Unsupported measurements: {n}"), &[("n", &listing.unsupported.len().to_string())]))
+                    .lines(reasons)
+                    .show(ui);
             }
-            egui::ScrollArea::vertical().id_salt("measurement-list").max_height(140.0).show(ui, |ui| {
-                for m in &listing.measurements {
-                    if ui.button(format!("{} {}: {} {}", tl!("Page"), m.page.saturating_add(1), m.reading.label, m.label)).clicked() {
-                        select = Some((m.page, m.index, m.reading.clone(), m.scale.clone()));
-                    }
+            if !listing.measurements.is_empty() {
+                let source = MeasurementRows(listing.measurements.len());
+                let mut selection = Selection::default();
+                let out = List::new(tl!("Saved measurements")).select(SelectMode::Single).selection(Bind::bound(&mut selection)).show_items(
+                    ui,
+                    &source,
+                    &mut |&at, icx| {
+                        let text = listing
+                            .measurements
+                            .get(at)
+                            .map(|m| {
+                                crate::i18n::fmt(
+                                    tl!("Page {page}: {reading} {label}"),
+                                    &[("page", &m.page.saturating_add(1).to_string()), ("reading", &m.reading.label), ("label", &m.label)],
+                                )
+                            })
+                            .unwrap_or_default();
+                        ListRow::new(text).striped(icx.at % 2 == 1)
+                    },
+                );
+                // Only the pass's own pick selects; a drained event list is empty on a second pass.
+                if out.events.iter().any(|e| !matches!(e, CollectionEvent::Column(_)))
+                    && let Some(m) = selection.lead.and_then(|at| listing.measurements.get(at))
+                {
+                    select = Some((m.page, m.index, m.reading.clone(), m.scale.clone()));
                 }
-            });
+            }
         }
         Some(Err(e)) => {
-            ui.colored_label(Color32::from_rgb(190, 50, 50), e);
+            Notice::new(Tone::Bad, e.clone()).show(ui);
         }
     }
-    let export = ui.button(tl!("Export measurements as CSV")).clicked();
+    let export = Button::new(tl!("Export measurements as CSV")).show(ui).clicked();
     let filled = match chosen {
         Some(Chosen::Typed(n)) => set_ratio(state, n),
         Some(Chosen::Metric(n)) => set_metric(state, n),
@@ -1036,7 +1227,7 @@ fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                 let [x, y, w, h] = if state.whole_page { [0.0, 0.0, f64::from(info.width), f64::from(info.height)] } else { state.rect };
                 let a = info.view_to_user(x as f32, y as f32);
                 let b = info.view_to_user((x + w) as f32, (y + h) as f32);
-                app.views[index].pending_edit = Some(Edit::SetMeasurementScale {
+                app.views[index].session.pending_edit = Some(Edit::SetMeasurementScale {
                     page,
                     bbox: [f64::from(a[0].min(b[0])), f64::from(a[1].min(b[1])), f64::from(a[0].max(b[0])), f64::from(a[1].max(b[1]))],
                     name: state.name.clone(),
@@ -1047,10 +1238,10 @@ fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
         }
     }
     if let Some((page, annotation, reading, scale)) = select {
-        app.views[index].current = page;
-        app.views[index].comments.select_only((page, annotation));
-        app.views[index].measure.reading = Some(reading);
-        app.views[index].measure.scale = Some(scale);
+        app.views[index].go_to_page(page);
+        app.views[index].session.comments.select_only((page, annotation));
+        app.views[index].session.measure.reading = Some(reading);
+        app.views[index].session.measure.scale = Some(scale);
         app.quick_tool = QuickTool::Select;
     }
     if let Some(tool) = tool {
@@ -1061,6 +1252,21 @@ fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
         export_csv(app);
     }
 }
+/// The saved measurements as the list's item source, keyed by position.
+struct MeasurementRows(usize);
+
+impl DisplayOrder<usize> for MeasurementRows {
+    fn len(&self) -> usize {
+        self.0
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+}
+
+impl ItemSource<usize> for MeasurementRows {}
+
 /// The unit picked in the list, `None` for a typed (Custom) one.
 fn unit_choice(state: &MeasureView) -> Option<LengthUnit> {
     if state.feet_inches {
@@ -1092,86 +1298,63 @@ fn known_feet(text: &str) -> Option<f64> {
 /// The drawing scale's title, the Metric/Imperial choice of common scales, the "1:N" field and the
 /// common scales of the system picked (this fork, MEASURE.2). Picking a system changes no field.
 fn scale_header(ui: &mut egui::Ui, state: &mut MeasureView, units: crate::units::Unit, chosen: &mut Option<Chosen>) {
-    ui.horizontal_wrapped(|ui| {
-        let title = ui.label(egui::RichText::new(tl!("Drawing scale")).strong());
-        for (system, label) in [(UnitSystem::Metric, tl!("Metric")), (UnitSystem::Imperial, tl!("Imperial"))] {
-            if ui.selectable_label(state.system == system, label).clicked() {
-                state.system = system;
-            }
+    let systems = [Entry::new(UnitSystem::Metric, tl!("Metric")), Entry::new(UnitSystem::Imperial, tl!("Imperial"))];
+    Field::new(tl!("Drawing scale")).id_salt("measure-ratio").show(ui, |ui, _| {
+        if let Some(system) = Segmented::new(tl!("Common scales"), Bind::given(state.system), &systems).show(ui).value().copied() {
+            state.system = system;
         }
-        let typed = ui.add(crate::widgets::line(&mut state.ratio_text).hint_text("1:100").desired_width(64.0).char_limit(16));
-        typed.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, tl!("Scale")));
-        state.ratio_dirty |= typed.changed();
-        if typed.lost_focus() && std::mem::take(&mut state.ratio_dirty) {
+        let before = state.ratio_text.clone();
+        let typed = TextField::new(tl!("Scale"), Bind::bound(&mut state.ratio_text)).placeholder("1:100").limit(16).submits().show(ui);
+        state.ratio_dirty |= state.ratio_text != before;
+        if (typed.submitted || typed.response.lost_focus()) && std::mem::take(&mut state.ratio_dirty) {
             match parse_ratio(&state.ratio_text) {
                 Some(n) => *chosen = Some(Chosen::Typed(n)),
                 None => state.error = Some(tl!("Enter a scale such as 1:50.").into()),
             }
         }
-        let current = ratio_of_fields(state, units);
-        let applies = |n: f64| current.is_some_and(|c| same_ratio(c, n));
-        craft_ui::ComboBox::from_id_salt("measure-common-scales")
-            .selected_text(tl!("Common scales"))
-            .width(20.0)
-            .height(400.0)
-            .show_ui(ui, |ui| match state.system {
-                UnitSystem::Metric => {
-                    for n in METRIC {
-                        if ui.selectable_label(applies(n), format_ratio(n)).clicked() {
-                            *chosen = Some(Chosen::Metric(n));
-                        }
-                    }
-                }
-                UnitSystem::Imperial => {
-                    for preset in IMPERIAL {
-                        let text = format!("{}   ({})", preset.label, format_ratio(preset.ratio()));
-                        if ui.selectable_label(applies(preset.ratio()), text).clicked() {
-                            *chosen = Some(Chosen::Imperial(preset));
-                        }
-                    }
-                }
-            })
-            .response
-            .labelled_by(title.id);
     });
+    // The common scale the fields stand for, if any, is the one shown picked.
+    let current = ratio_of_fields(state, units);
+    let applies = |n: f64| current.is_some_and(|c| same_ratio(c, n));
+    let (entries, shown): (Vec<Entry<String>>, Option<String>) = match state.system {
+        UnitSystem::Metric => {
+            let entries = METRIC.iter().map(|&n| Entry::new(format_ratio(n), format_ratio(n))).collect();
+            (entries, METRIC.iter().copied().find(|&n| applies(n)).map(format_ratio))
+        }
+        UnitSystem::Imperial => {
+            let entries = IMPERIAL.iter().map(|p| Entry::new(p.label.to_owned(), format!("{}   ({})", p.label, format_ratio(p.ratio())))).collect();
+            (entries, IMPERIAL.iter().find(|p| applies(p.ratio())).map(|p| p.label.to_owned()))
+        }
+    };
+    let shown = shown.unwrap_or_default();
+    let common = Field::new(tl!("Common scales"))
+        .id_salt("measure-common")
+        .show(ui, |ui, _| Select::new(tl!("Common scales"), Bind::given(shown.clone()), &entries).show(ui));
+    if let Some(picked) = common.inner.as_ref().and_then(|c| c.value())
+        && *picked != shown
+    {
+        *chosen = match state.system {
+            UnitSystem::Metric => parse_ratio(picked).map(Chosen::Metric),
+            UnitSystem::Imperial => IMPERIAL.iter().find(|p| p.label == picked.as_str()).map(|p| Chosen::Imperial(*p)),
+        };
+    }
 }
 
-/// The narrowest panel that shows the scale equation on one line: the drawing side, "=" and the
-/// actual side, with their units (this fork, MEASURE.1).
-fn equation_width(ui: &egui::Ui, state: &MeasureView) -> f32 {
-    let gap = ui.spacing().item_spacing.x;
-    let actual = if state.feet_inches { 110.0 } else { 80.0 };
-    let custom = if state.custom_unit { 64.0 + gap } else { 0.0 };
-    // Drawing value, page unit, "=", actual value, the unit list (its longest name) and gaps.
-    70.0 + 52.0 + 12.0 + actual + 170.0 + custom + 5.0 * gap
-}
-
-/// The drawing scale as one equation, each value labelled above it: "Drawing distance [1] [mm]
-/// = Actual distance [50] [Meters (m)]", on two rows when the panel is narrow (this fork,
-/// MEASURE.1). Feet and inches are typed as `12'-5 3/8"`, Custom takes any other label (OV10).
-/// Picking another unit converts the value on its side only, so the scale stays the same.
+/// The drawing scale as one equation, each value labelled: "Drawing distance [1] [mm] = Actual
+/// distance [50] [Meters (m)]" (this fork, MEASURE.1). Feet and inches are typed as `12'-5 3/8"`,
+/// Custom takes any other label (OV10). Picking another unit converts the value on its side only,
+/// so the scale stays the same.
 fn scale_rows(ui: &mut egui::Ui, state: &mut MeasureView, units: crate::units::Unit) {
     // The page side keeps the unit it is shown in, whatever the actual unit becomes.
     if state.page_unit.is_none() {
         state.page_unit = Some(page_unit_of(None, &state.unit, units));
     }
     let focus = std::mem::take(&mut state.focus_known);
+    drawing_side(ui, state, units);
     let mut picked = None;
-    if ui.available_width() >= equation_width(ui, state) {
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| drawing_side(ui, state, units));
-            ui.vertical(|ui| {
-                ui.label(" ");
-                ui.label("=");
-            });
-            ui.vertical(|ui| actual_side(ui, state, focus, false, &mut picked));
-        });
-    } else {
-        drawing_side(ui, state, units);
-        actual_side(ui, state, focus, true, &mut picked);
-    }
+    actual_side(ui, state, focus, &mut picked);
     if state.feet_inches && known_feet(&state.known_text).is_none() {
-        ui.colored_label(Color32::from_rgb(190, 50, 50), tl!("Type a length such as 12'-5 3/8\" or 12.5'."));
+        Notice::new(Tone::Bad, tl!("Type a length such as 12'-5 3/8\" or 12.5'.")).show(ui);
     }
     let choice = unit_choice(state);
     match picked {
@@ -1190,94 +1373,92 @@ fn scale_rows(ui: &mut egui::Ui, state: &mut MeasureView, units: crate::units::U
         None => {}
     }
     if state.feet_inches {
-        ui.label(tl!("Nearest 1/8 inch"));
+        Notice::new(Tone::Neutral, tl!("Nearest 1/8 inch")).show(ui);
     } else {
-        ui.add(egui::DragValue::new(&mut state.precision).range(0..=6).prefix(format!("{} ", tl!("Decimals"))));
+        let mut precision = Some(f64::from(state.precision));
+        Field::new(tl!("Decimals")).id_salt("measure-decimals").show(ui, |ui, _| {
+            NumberField::new(tl!("Decimals"), Bind::bound(&mut precision)).range(0.0..=6.0).step(1.0).show(ui);
+        });
+        state.precision = precision.map_or(state.precision, |p| p.round().clamp(0.0, 6.0) as u8);
     }
 }
 
-/// "Drawing distance" above the page side of the scale and its page unit.
+/// "Drawing distance": the page side of the scale and its page unit.
 fn drawing_side(ui: &mut egui::Ui, state: &mut MeasureView, units: crate::units::Unit) {
-    let label = ui.label(tl!("Drawing distance"));
-    ui.horizontal(|ui| {
-        ui.add(egui::DragValue::new(&mut state.drawing_points).range(0.000001..=1e9)).labelled_by(label.id);
-        let page_unit = page_unit_of(state.page_unit, &state.unit, units);
-        let mut changed = None;
-        craft_ui::ComboBox::from_id_salt("measure-page-unit")
-            .selected_text(page_unit.label())
-            .width(44.0)
-            .show_ui(ui, |ui| {
-                for u in PageUnit::ALL {
-                    if ui.selectable_label(u == page_unit, u.label()).clicked() && u != page_unit {
-                        changed = Some(u);
-                    }
-                }
-            })
-            .response
-            .labelled_by(label.id);
-        // Another page unit converts the drawing distance, so the scale stays the same.
-        if let Some(u) = changed {
-            state.drawing_points = state.drawing_points * page_unit.points() / u.points();
-            state.page_unit = Some(u);
-        }
+    let page_unit = page_unit_of(state.page_unit, &state.unit, units);
+    let unit_entries: Vec<Entry<UnitKind>> = PageUnit::ALL.iter().map(|&u| Entry::new(unit_kind(u), u.label())).collect();
+    let mut drawing = Some(state.drawing_points);
+    let mut picked_unit = unit_kind(page_unit);
+    Field::new(tl!("Drawing distance")).id_salt("measure-page-length").show(ui, |ui, _| {
+        UnitSelect::new(tl!("Drawing distance"), Bind::bound(&mut drawing), Bind::bound(&mut picked_unit), &unit_entries)
+            .range(0.000001..=1e9)
+            .show(ui);
     });
+    state.drawing_points = drawing.unwrap_or(state.drawing_points);
+    // Another page unit converts the drawing distance, so the scale stays the same.
+    if picked_unit != unit_kind(page_unit)
+        && let Some(u) = page_unit_of_kind(picked_unit)
+    {
+        state.drawing_points = state.drawing_points * page_unit.points() / u.points();
+        state.page_unit = Some(u);
+    }
 }
 
-/// "Actual distance" above the real-world side of the scale and its unit; `equals` leads the
-/// values with "=" when the equation takes two rows. The unit picked is returned in `picked`
-/// (`Some(None)` for Custom).
-fn actual_side(ui: &mut egui::Ui, state: &mut MeasureView, focus: bool, equals: bool, picked: &mut Option<Option<LengthUnit>>) {
-    let label = ui.label(tl!("Actual distance"));
+/// "Actual distance": the real-world side of the scale and its unit. The unit picked is returned in
+/// `picked` (`Some(None)` for Custom).
+fn actual_side(ui: &mut egui::Ui, state: &mut MeasureView, focus: bool, picked: &mut Option<Option<LengthUnit>>) {
     let choice = unit_choice(state);
-    ui.horizontal(|ui| {
-        if equals {
-            ui.label("=");
-        }
+    Field::new(tl!("Actual distance")).id_salt("measure-real").show(ui, |ui, _| {
         let known = if state.feet_inches {
-            let resp = ui.add(crate::widgets::line(&mut state.known_text).desired_width(110.0).char_limit(32).hint_text("12'-5 3/8\""));
-            if resp.changed()
+            let before = state.known_text.clone();
+            let out = TextField::new(tl!("Actual distance"), Bind::bound(&mut state.known_text)).placeholder("12'-5 3/8\"").limit(32).show(ui);
+            if state.known_text != before
                 && let Some(feet) = known_feet(&state.known_text)
             {
                 state.real_distance = feet;
             }
-            resp
+            out.response
         } else {
-            ui.add(egui::DragValue::new(&mut state.real_distance).range(0.000001..=1e12))
+            let mut real = Some(state.real_distance);
+            let out = NumberField::new(tl!("Actual distance"), Bind::bound(&mut real)).range(0.000001..=1e12).show(ui);
+            state.real_distance = real.unwrap_or(state.real_distance);
+            out.edit.response
         };
-        let known = known.labelled_by(label.id);
         if focus {
             known.request_focus();
         }
-        state.known_field = Some(known.id);
-        // Tall enough for all seven entries without scrolling.
-        craft_ui::ComboBox::from_id_salt("measure-unit")
-            .selected_text(unit_name(choice))
-            .height(400.0)
-            .show_ui(ui, |ui| {
-                for unit in LengthUnit::ALL.into_iter().map(Some).chain([None]) {
-                    if ui.selectable_label(choice == unit, unit_name(unit)).clicked() && choice != unit {
-                        *picked = Some(unit);
-                    }
-                }
-            })
-            .response
-            .labelled_by(label.id);
-        if state.custom_unit {
-            ui.add(crate::widgets::line(&mut state.unit).desired_width(64.0).char_limit(12)).labelled_by(label.id);
+        // Escape in the field cancels a calibration waiting for its known distance (OV11): the
+        // field lets go of the key, so the page's Escape never sees it.
+        if state.calibrating() && known.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.cancel_calibration();
         }
+        state.known_field = Some(known.id);
     });
+    let mut entries: Vec<Entry<Option<LengthUnit>>> = LengthUnit::ALL.into_iter().map(|u| Entry::new(Some(u), unit_name(Some(u)))).collect();
+    entries.push(Entry::new(None, unit_name(None)));
+    let unit = Field::new(tl!("Unit")).id_salt("measure-unit").show(ui, |ui, _| Select::new(tl!("Unit"), Bind::given(choice), &entries).show(ui));
+    if let Some(&unit) = unit.inner.as_ref().and_then(|u| u.value())
+        && unit != choice
+    {
+        *picked = Some(unit);
+    }
+    if state.custom_unit {
+        Field::new(tl!("Custom unit")).id_salt("measure-custom-unit").show(ui, |ui, _| {
+            TextField::new(tl!("Custom unit"), Bind::bound(&mut state.unit)).limit(12).show(ui);
+        });
+    }
 }
 
 /// A measuring tool is picked in `view`: nothing in progress, and no comment left selected from
 /// before, which the next Backspace (a vertex here) would delete too (this fork, OV11).
 fn pick(view: &mut DocView) {
-    view.measure.cancel();
-    view.comments.selected = None;
+    view.session.measure.cancel();
+    view.session.comments.clear_selection();
 }
 
 pub(crate) fn command(app: &mut PdfCraftApp, id: &str) {
     app.left = LeftPanel::Tool("measure");
-    app.left_open = true;
+    app.set_left_open(true);
     if let Some((index, _)) = app.active_ids()
         && let Some(tool) = id.strip_prefix("measure.").and_then(Tool::from_name)
     {
@@ -1301,27 +1482,26 @@ fn export_csv(app: &mut PdfCraftApp) {
                     &[("n", &listing.unsupported.len().to_string())],
                 ));
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let write = move |app: &mut PdfCraftApp, path: std::path::PathBuf| match crate::editing::write_atomically(
-                    &path.to_string_lossy(),
-                    csv.as_bytes(),
-                ) {
-                    Ok(()) => app.notify(tl!("Saved measurements.")),
-                    Err(e) => app.notify(e.to_string()),
-                };
-                match app.export_dir_override.as_ref().map(|d| std::path::PathBuf::from(d).join("measurements.csv")) {
-                    Some(path) => write(app, path),
-                    None => {
-                        let dialog = rfd::AsyncFileDialog::new().set_file_name("measurements.csv").add_filter_any_case("CSV", &["csv"]);
-                        app.ask_one(crate::pickers::Ask::Save(dialog), None, write);
+            let request = PickRequest::save("measurements").file_name("measurements.csv").filter("CSV", &["csv"]);
+            app.pick_file(request, None, move |app: &mut PdfCraftApp, _: &egui::Context, picked: Picked| {
+                let Some(path) = picked.first_path() else { return };
+                // A browser answers with a name, not a path to write: the files service hands the bytes over as a download.
+                let written = match picked {
+                    Picked::Paths(_) => {
+                        craft::atomic::atomic_write(&path, csv.as_bytes()).map(|()| tl!("Saved measurements.")).map_err(|e| e.to_string())
                     }
+                    _ => app
+                        .host
+                        .files()
+                        .write(&path, csv.as_bytes(), WriteIntent::SaveAs)
+                        .map(|_| tl!("Downloaded measurements."))
+                        .map_err(|e| e.to_string()),
+                };
+                match written {
+                    Ok(done) => app.notify(done),
+                    Err(e) => app.notify(e),
                 }
-            }
-            #[cfg(target_arch = "wasm32")]
-            if let Err(e) = crate::editing::download("measurements.csv", csv.as_bytes()) {
-                app.notify(&e);
-            }
+            });
         }
     }
 }

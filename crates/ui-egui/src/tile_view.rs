@@ -6,7 +6,7 @@
 use egui::{Align2, PointerButton, Rect, Stroke, StrokeKind, pos2, vec2};
 
 use crate::PdfCraftApp;
-use crate::canvas::{Interaction, ViewKey};
+use crate::canvas::ViewKey;
 use crate::theme::{self, Tokens};
 
 /// How the document area shows the open views (the tabs' right-click menu, View ▸ Tab view /
@@ -32,16 +32,14 @@ impl PdfCraftApp {
     /// Whether the document area shows the views as tiles now: Tile View, a document tab
     /// selected (Home and Combine files show as usual), more than one view, not full screen.
     pub fn tiled(&self) -> bool {
-        self.layout_mode == ViewLayout::Tiles && self.active.is_some() && self.views.len() > 1 && !self.full_screen
+        self.layout_mode == ViewLayout::Tiles && self.active.is_some() && self.views.len() > 1 && !self.full_screen()
     }
 
     /// Switch between Tab View and Tile View. Only the arrangement changes: no view is closed,
     /// reloaded or copied into another, and each keeps its own page, zoom and scroll position.
     pub fn set_view_layout(&mut self, layout: ViewLayout) {
         self.layout_mode = layout;
-        if let Some(ctx) = &self.ctx {
-            ctx.request_repaint();
-        }
+        self.wake.wake();
     }
 }
 
@@ -67,7 +65,7 @@ pub(crate) fn area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let rect = ui.available_rect_before_wrap();
     let (tile_w, row_w) = column_width(rect.width(), n);
     // Bring the active tile into view when it changes (a tab click, Ctrl+Tab, a duplicate).
-    let active = app.active_key();
+    let active = app.active_view_key();
     let reveal = ui.data_mut(|d| {
         let id = egui::Id::unique("tile-strip-active");
         let changed = d.get_temp::<Option<ViewKey>>(id) != Some(active);
@@ -116,9 +114,11 @@ fn tiles(app: &mut PdfCraftApp, ui: &mut egui::Ui, row: Rect, tile_w: f32, clip:
         let body = Rect::from_min_max(pos2(r.min.x, (r.min.y + CAPTION).min(r.max.y)), r.max);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt(("tile", key)));
         child.set_clip_rect(body.intersect(clip));
-        let interaction = if active { Interaction::Full } else { Interaction::NavigateOnly };
         let views = app.views.len();
-        crate::canvas::document_area_with(app, i, &mut child, interaction);
+        app.navigate_only = !active;
+        let body_rect = child.available_rect_before_wrap();
+        let _ = crate::canvas::document_area_at(app, i, body_rect, &mut child);
+        app.navigate_only = false;
         app.tile_frame.push(i);
         if active {
             ui.painter().with_clip_rect(clip).rect_stroke(r.shrink(1.0), 0.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);

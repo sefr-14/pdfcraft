@@ -19,24 +19,21 @@ trailer << /Root 1 0 R >>
 /// The three-page document with the Bookmarks panel open and these bookmarks (parent, title,
 /// page), each added last under its parent.
 fn harness(bookmarks: &[(&[usize], &str, usize)]) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("pages.pdf", None, PAGES.to_vec()).expect("opens");
-        app.set_option("left", "closed").unwrap();
-        app.set_option("panel", "bookmarks").unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::inline_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "pages.pdf", None, PAGES.to_vec()).expect("opens");
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+        app.set_option(&egui::Context::default(), "panel", "bookmarks").unwrap();
         app
     });
     h.run_steps(4);
     for (parent, title, page) in bookmarks {
-        h.state_mut().apply_edit(Edit::AddBookmark {
-            parent: parent.to_vec(),
-            index: usize::MAX,
-            title: (*title).into(),
-            page: *page,
-            left: None,
-            top: None,
-        });
+        h.state_mut().apply_edit(
+            &egui::Context::default(),
+            Edit::AddBookmark { parent: parent.to_vec(), index: usize::MAX, title: (*title).into(), page: *page, left: None, top: None },
+        );
     }
     h.run_steps(4);
     h
@@ -80,17 +77,17 @@ fn click_ctrl_click_and_shift_click_select_across_levels() {
     // A plain click selects one and goes there.
     click(&mut h, "a2", Modifiers::NONE);
     assert_eq!(selected(&h), [vec![0, 1]]);
-    assert_eq!(h.state().views[0].current, 2, "a plain click goes to the bookmark's page");
-    h.state_mut().set_option("page", "1").unwrap();
+    assert_eq!(h.state().views[0].current(), 2, "a plain click goes to the bookmark's page");
+    h.state_mut().set_option(&egui::Context::default(), "page", "1").unwrap();
     h.run_steps(3);
     // Ctrl+Click adds one without going there; the selection crosses levels.
     click(&mut h, "B", Modifiers::COMMAND);
     assert_eq!(selected(&h), [vec![0, 1], vec![1]]);
-    assert_eq!(h.state().views[0].current, 0, "Ctrl+Click doesn't navigate");
+    assert_eq!(h.state().views[0].current(), 0, "Ctrl+Click doesn't navigate");
     // Shift+Click: the rows shown from the anchor (B) to A, in place of the selection.
     click(&mut h, "A", Modifiers::SHIFT);
     assert_eq!(selected(&h), [vec![0], vec![0, 0], vec![0, 1], vec![1]]);
-    assert_eq!(h.state().views[0].current, 0, "Shift+Click doesn't navigate");
+    assert_eq!(h.state().views[0].current(), 0, "Shift+Click doesn't navigate");
     // Ctrl+Click again takes one out.
     click(&mut h, "a1", Modifiers::COMMAND);
     assert_eq!(selected(&h), [vec![0], vec![0, 1], vec![1]]);
@@ -150,14 +147,17 @@ fn a_group_that_cannot_move_is_not_offered_and_a_right_click_elsewhere_replaces_
     h.key_press(Key::Escape);
     h.run_steps(2);
     // A right-click on a row outside the selection selects that row alone: its own menu.
-    let page = h.state().views[0].current;
+    let page = h.state().views[0].current();
     h.get_by_label("B").click_secondary();
     h.run_steps(2);
     assert_eq!(selected(&h), [vec![1]]);
-    assert_eq!(h.state().views[0].current, page, "a right-click doesn't navigate");
+    assert_eq!(h.state().views[0].current(), page, "a right-click doesn't navigate");
     h.get_by_label("Rename").click();
     h.run_steps(3);
-    assert!(h.state().bookmark_rename.is_some(), "the single-bookmark menu, as before");
+    assert!(
+        h.query_all_by_role(egui::accesskit::Role::TextInput).any(|n| n.value().as_deref() == Some("B")),
+        "the single-bookmark menu, as before: B is renamed in place"
+    );
 }
 
 /// Paths name rows only in the document version they were selected in. Two bookmarks share a
@@ -174,7 +174,8 @@ fn a_selection_made_before_a_change_is_dropped_and_moves_nothing() {
     h.state_mut().session.apply(id, Edit::MoveBookmark { from: vec![1], to_parent: vec![], index: 2 }).unwrap();
     // Asked before the panel sees the change, the group action does nothing.
     let before = outline(&h);
-    h.state_mut().shift_selected_bookmarks(false);
+    let ctx = h.ctx.clone();
+    h.state_mut().shift_selected_bookmarks(&ctx, false);
     assert_eq!(outline(&h), before, "nothing moved");
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Move bookmark"), "no group step");
     // And the next frame drops the selection.

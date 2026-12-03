@@ -40,9 +40,6 @@ pub struct Document {
     /// Bumped with `generation` except for comment, link, form-value and metadata edits (and
     /// their undo and redo), which leave what page content draws as it was (this fork, OV10).
     pub(crate) content_generation: u64,
-    /// The generation last handed out by `autosave_snapshots`, or another one when storing that
-    /// snapshot failed (`autosave_failed`), so it is due again.
-    pub(crate) snapshot_generation: u64,
     /// Why the document cannot be edited (e.g. encryption), if so.
     pub read_only_reason: Option<String>,
     /// Interactive form fields of the current state (empty without a form).
@@ -201,6 +198,21 @@ pub struct TextNotice {
     pub redrawn_elsewhere: bool,
 }
 
+/// A measurement of how the file's bytes are spent, owning what it reads so it can run off the UI thread
+/// ([`Document::space_audit_job`]).
+pub struct SpaceAuditJob {
+    /// The document as the editor holds it; `None` when the document can't be read for editing.
+    cos: Option<pdfcraft_cos::Document>,
+    size: u64,
+}
+
+impl SpaceAuditJob {
+    /// The measurement [`Document::audit_space`] makes; empty when the document can't be read for editing.
+    pub fn run(self) -> Vec<optimize::SpaceUse> {
+        self.cos.map(|cos| optimize::audit_space(&cos, self.size)).unwrap_or_default()
+    }
+}
+
 impl std::fmt::Display for TextNotice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let ch = format!("\"{}\" (U+{:04X})", self.ch.escape_debug(), u32::from(self.ch));
@@ -296,6 +308,11 @@ impl Document {
     /// PDF Optimizer ▸ Audit space usage.
     pub fn audit_space(&self) -> Vec<optimize::SpaceUse> {
         self.editor.as_ref().map(|e| optimize::audit_space(&e.cos, self.bytes.len() as u64)).unwrap_or_default()
+    }
+
+    /// [`Self::audit_space`] as a job over a copy of the document's state, to run in the background.
+    pub fn space_audit_job(&self) -> SpaceAuditJob {
+        SpaceAuditJob { cos: self.editor.as_ref().map(|e| e.cos.clone()), size: self.bytes.len() as u64 }
     }
 
     /// The backdrop `page` (0-based) paints itself, which hides a background (Add Background).
@@ -452,6 +469,16 @@ impl Document {
             return Vec::new();
         }
         self.editor.as_ref().map(|e| crate::text_style_bookmarks::styles(&e.cos)).unwrap_or_default()
+    }
+
+    /// Suggest outline (#6020): the bookmark tree proposed for the document, from its tagged
+    /// headings or else from how its text looks. `None` when the document doesn't allow copying
+    /// (the titles are its text) or can't be read for editing.
+    pub fn suggest_outline(&self) -> Option<crate::suggest_outline::OutlineSuggestion> {
+        if !self.allows_copying() {
+            return None;
+        }
+        self.editor.as_ref().map(|e| crate::suggest_outline::suggest(&e.cos))
     }
 
     /// Edit a PDF ▸ Edit text: the lines of existing text on `page` (0-based).

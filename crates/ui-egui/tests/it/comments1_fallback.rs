@@ -71,13 +71,14 @@ fn cards() -> Vec<u8> {
 }
 
 fn harness(bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("cards.pdf", None, bytes).expect("opens");
-        app.set_option("left", "closed").unwrap();
-        app.set_option("author", "Tester").unwrap();
-        app.set_option("panel", "comments").unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::inline_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "cards.pdf", None, bytes).expect("opens");
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+        app.set_option(&egui::Context::default(), "author", "Tester").unwrap();
+        app.set_option(&egui::Context::default(), "panel", "comments").unwrap();
         app
     });
     h.run_steps(4);
@@ -96,12 +97,12 @@ fn annot(h: &Harness<'static, PdfCraftApp>, text: &str) -> pdfcraft_render::Anno
 fn group(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
     let id = h.state().views[0].id;
     let doc = h.state().session.get(id).unwrap();
-    let g = h.state().views[0].comments.group();
+    let g = h.state().views[0].session.comments.group();
     doc.info.annotations.iter().filter(|a| g.contains(&CommentKey::of(a))).filter_map(|a| a.contents.clone()).collect()
 }
 
 fn active(h: &Harness<'static, PdfCraftApp>) -> Option<String> {
-    let (p, i) = h.state().views[0].comments.selected?;
+    let (p, i) = h.state().views[0].session.comments.selected?;
     let id = h.state().views[0].id;
     let doc = h.state().session.get(id).unwrap();
     doc.info.annotations.iter().find(|a| (a.page, a.index) == (p, i)).and_then(|a| a.contents.clone())
@@ -129,7 +130,7 @@ fn click(h: &mut Harness<'static, PdfCraftApp>, text: &str, modifiers: Modifiers
 /// comment was flashed or is being revealed.
 fn place(h: &Harness<'static, PdfCraftApp>) -> (usize, Option<egui::Rect>, bool, bool) {
     let v = &h.state().views[0];
-    (v.current, v.page_screen_rect(0), v.flash.is_some(), v.comments.reveal)
+    (v.current(), v.page_screen_rect(0), v.flash.is_some(), v.session.comments.reveal)
 }
 
 /// Pick `item` from the menu open now.
@@ -177,7 +178,7 @@ fn a_comment_chosen_on_the_page_becomes_the_selection() {
     click(&mut h, "Card A", Modifiers::NONE);
     click(&mut h, "Card C", Modifiers::COMMAND);
     let d = annot(&h, "Card D");
-    h.state_mut().views[0].comments.selected = Some((d.page, d.index));
+    h.state_mut().views[0].session.comments.selected = Some((d.page, d.index));
     h.run_steps(3);
     assert_eq!(group(&h), ["Card D"]);
 }
@@ -215,20 +216,20 @@ fn one_escape_clears_the_active_comment_and_the_selected_cards() {
     click(&mut h, "Card B", Modifiers::COMMAND);
     h.state_mut().choose_right_panel(None);
     h.run_steps(2);
-    assert_eq!(h.state().views[0].comments.group().len(), 2);
+    assert_eq!(h.state().views[0].session.comments.group().len(), 2);
     h.key_press(Key::Escape);
     h.run_steps(2);
-    assert_eq!(h.state().views[0].comments.selected, None);
-    assert!(h.state().views[0].comments.group().is_empty(), "one press, panel closed");
-    h.state_mut().set_option("panel", "comments").unwrap();
+    assert_eq!(h.state().views[0].session.comments.selected, None);
+    assert!(h.state().views[0].session.comments.group().is_empty(), "one press, panel closed");
+    h.state_mut().set_option(&egui::Context::default(), "panel", "comments").unwrap();
     h.run_steps(3);
     // A gesture in progress goes first, alone; the next press clears both.
     click(&mut h, "Card A", Modifiers::NONE);
     click(&mut h, "Card B", Modifiers::COMMAND);
-    h.state_mut().views[0].comments.gesture = Some(pdfcraft_ui_egui::comments::Gesture::Move { page: 0, index: 0, from: egui::pos2(1.0, 1.0) });
+    h.state_mut().views[0].session.comments.gesture = Some(pdfcraft_ui_egui::comments::Gesture::Move { page: 0, index: 0, from: egui::pos2(1.0, 1.0) });
     h.key_press(Key::Escape);
     h.run_steps(2);
-    assert!(h.state().views[0].comments.gesture.is_none());
+    assert!(h.state().views[0].session.comments.gesture.is_none());
     assert_eq!((active(&h).as_deref(), group(&h).len()), (Some("Card A"), 2), "the selection stays");
     h.key_press(Key::Escape);
     h.run_steps(2);
@@ -378,7 +379,7 @@ fn collapse_and_expand_selected_fold_the_selected_cards_page_groups() {
     h.get_by_label("Card D").click_secondary();
     h.run_steps(2);
     pick(&mut h, "Collapse selected");
-    let mut folded = h.state().views[0].comments.collapsed_pages.clone();
+    let mut folded = h.state().views[0].session.comments.collapsed_pages.clone();
     folded.sort_unstable();
     assert_eq!(folded, [0, 1, 2], "pages 1-3, each once");
     assert!(h.query_by_label("Card B").is_none(), "an unselected card on a folded page is hidden too");
@@ -388,15 +389,15 @@ fn collapse_and_expand_selected_fold_the_selected_cards_page_groups() {
     h.get_by_label("More options").click();
     h.run_steps(2);
     pick(&mut h, "Expand selected");
-    assert!(h.state().views[0].comments.collapsed_pages.is_empty());
+    assert!(h.state().views[0].session.comments.collapsed_pages.is_empty());
     h.get_by_label("Card B");
     // Not sorted by page: no page groups, so both are disabled.
-    h.state_mut().views[0].comments.sort = pdfcraft_ui_egui::comments::SortBy::Author;
+    h.state_mut().views[0].session.comments.sort = pdfcraft_ui_egui::comments::SortBy::Author;
     h.run_steps(2);
     h.get_by_label("More options").click();
     h.run_steps(2);
     pick(&mut h, "Collapse selected");
-    assert!(h.state().views[0].comments.collapsed_pages.is_empty(), "disabled when sorted by author");
+    assert!(h.state().views[0].session.comments.collapsed_pages.is_empty(), "disabled when sorted by author");
 }
 
 #[test]
@@ -404,10 +405,10 @@ fn a_filter_drops_the_cards_it_hides_and_a_sort_keeps_the_selection() {
     let mut h = harness(cards());
     click(&mut h, "Card A", Modifiers::NONE);
     click(&mut h, "Card C", Modifiers::COMMAND);
-    h.state_mut().views[0].comments.sort = pdfcraft_ui_egui::comments::SortBy::Date;
+    h.state_mut().views[0].session.comments.sort = pdfcraft_ui_egui::comments::SortBy::Date;
     h.run_steps(3);
     assert_eq!(group(&h), ["Card A", "Card C"]);
-    h.state_mut().views[0].comments.search = Some("Card C".into());
+    h.state_mut().views[0].session.comments.search = Some("Card C".into());
     h.run_steps(3);
     assert_eq!(group(&h), ["Card C"]);
 }
@@ -454,10 +455,10 @@ fn each_tab_keeps_its_own_selection_and_a_duplicate_starts_empty() {
     let mut h = harness(cards());
     click(&mut h, "Card A", Modifiers::NONE);
     click(&mut h, "Card C", Modifiers::COMMAND);
-    assert!(h.state_mut().execute("view.duplicate_tab"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "view.duplicate_tab"));
     h.run_steps(4);
     let views = &h.state().views;
     assert_eq!(views.len(), 2);
-    assert!(views[1].comments.group().is_empty(), "a duplicate tab starts with no selection");
-    assert_eq!(views[0].comments.group().len(), 2, "the first tab keeps its own");
+    assert!(views[1].session.comments.group().is_empty(), "a duplicate tab starts with no selection");
+    assert_eq!(views[0].session.comments.group().len(), 2, "the first tab keeps its own");
 }

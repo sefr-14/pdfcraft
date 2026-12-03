@@ -4,12 +4,29 @@
 //! panes is one document (one edit, one Undo), the pane last clicked is the one menus and keys act
 //! on, and a tab dropped on the right half of the page splits right with it.
 
+use crate::support::AppHarness as _;
+use craft::ui::primitives::textures::TextureState; // PLAN: assumed facade path of `TextureState`
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_ui_egui::PdfCraftApp;
 use pdfcraft_ui_egui::panes::Place;
+
+/// The size of view `i`'s first page picture once it is drawn; a stand-in for a page still loading
+/// is not a drawn page.
+fn page_size(s: &PdfCraftApp, i: usize) -> Option<egui::Vec2> {
+    match &s.views[i].session.placed.first()?.picture {
+        TextureState::Ready(texture) => Some(texture.size_vec2()),
+        _ => None,
+    }
+}
+
+/// The label of the unsaved-changes dialog's "don't keep the changes" answer on this OS, as the
+/// framework words it.
+fn dont_save() -> String {
+    "Don't save".to_owned()
+}
 
 /// `pages` portrait pages (300 × 400) with a line of text each.
 fn fixture(pages: usize) -> Vec<u8> {
@@ -38,14 +55,16 @@ fn fixture(pages: usize) -> Vec<u8> {
 }
 
 fn harness(names: &'static [&'static str]) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.run_inline = true;
-        app.set_option("language", "en").unwrap();
-        for name in names {
-            app.open_bytes(name, None, fixture(3)).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::support::inline_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            for name in names {
+                app.open_bytes(&egui::Context::default(), name, None, fixture(3)).unwrap();
+            }
+            app
         }
-        app
     });
     h.run_steps(4);
     h
@@ -116,11 +135,11 @@ fn split_right_from_the_tab_menu_shows_two_panes_each_with_its_own_zoom() {
     assert_eq!(h.query_all_by_role_and_label(Role::Tab, "quote.pdf").count(), 1);
     assert_eq!(h.state().active, Some(quote), "the tab split into the pane is active");
     // ⌘+ zooms the active pane only.
-    let before = (h.state().views[order].zoom, h.state().views[quote].zoom);
+    let before = (h.state().views[order].zoom(), h.state().views[quote].zoom());
     h.key_press_modifiers(Modifiers::COMMAND, Key::Plus);
     h.run_steps(3);
-    assert_eq!(h.state().views[order].zoom, before.0, "the other pane keeps its zoom");
-    assert!(h.state().views[quote].zoom > before.1, "the active pane zoomed in");
+    assert_eq!(h.state().views[order].zoom(), before.0, "the other pane keeps its zoom");
+    assert!(h.state().views[quote].zoom() > before.1, "the active pane zoomed in");
     // Split down turns the panes.
     h.get_by_role_and_label(Role::Tab, "quote.pdf").click_secondary();
     h.run_steps(2);
@@ -142,14 +161,14 @@ fn the_same_document_in_both_panes_is_one_document_with_one_undo() {
     assert_eq!(h.state().views[first].id, h.state().views[second].id, "one document");
     assert_eq!(h.state().session.docs().len(), 1);
     // Both panes draw the portrait page.
-    let portrait = |s: &PdfCraftApp, i: usize| s.views[i].drawn_page_size(0).is_some_and(|[w, hgt]| hgt > w);
-    let landscape = |s: &PdfCraftApp, i: usize| s.views[i].drawn_page_size(0).is_some_and(|[w, hgt]| w > hgt);
+    let portrait = |s: &PdfCraftApp, i: usize| page_size(s, i).is_some_and(|size| size.y > size.x);
+    let landscape = |s: &PdfCraftApp, i: usize| page_size(s, i).is_some_and(|size| size.x > size.y);
     wait(&mut h, "both panes drawn", |s| portrait(s, first) && portrait(s, second));
     // Each pane scrolls on its own: the second goes to page 3.
     h.state_mut().views[second].go_to_page(2);
     h.run_steps(4);
-    assert_eq!(h.state().views[first].current, 0);
-    assert_eq!(h.state().views[second].current, 2);
+    assert_eq!(h.state().views[first].current(), 0);
+    assert_eq!(h.state().views[second].current(), 2);
     // An edit made in the first pane shows in the second pane too. (The second view of the
     // document is the one the app's own edit code doesn't find by the document's id.)
     h.state_mut().views[second].go_to_page(0);
@@ -157,7 +176,7 @@ fn the_same_document_in_both_panes_is_one_document_with_one_undo() {
     let at = h.state().views[first].viewport_rect().center();
     click_at(&mut h, at);
     assert_eq!(h.state().active, Some(first), "a click makes the pane active");
-    assert!(h.state_mut().execute("page.rotate"));
+    assert!(h.execute("page.rotate"));
     wait(&mut h, "the rotated page in both panes", |s| landscape(s, first) && landscape(s, second));
     let id = h.state().views[first].id;
     assert!(h.state().session.get(id).unwrap().dirty);
@@ -165,7 +184,7 @@ fn the_same_document_in_both_panes_is_one_document_with_one_undo() {
     let at = h.state().views[second].viewport_rect().center();
     click_at(&mut h, at);
     assert_eq!(h.state().active, Some(second));
-    assert!(h.state_mut().execute("edit.undo"));
+    assert!(h.execute("edit.undo"));
     wait(&mut h, "the page upright again in both panes", |s| portrait(s, first) && portrait(s, second));
     assert!(h.state().session.get(id).unwrap().can_undo().is_none(), "it was one step");
     // The other pane redraws after a change that leaves its page's size alone too (a comment
@@ -178,9 +197,10 @@ fn the_same_document_in_both_panes_is_one_document_with_one_undo() {
     use pdfcraft_engine::{Edit, NewAnnotation, Shape, Style};
     let shape = Shape::Rectangle { rect: [40.0, 40.0, 200.0, 200.0] };
     let comment = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: String::new() };
-    assert!(h.state_mut().apply_edit(Edit::AddAnnotation(comment)));
+    let ctx_h = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx_h, Edit::AddAnnotation(comment)));
     h.run_steps(1);
-    assert!(h.state().views[second].drawn_page_size(0).is_none(), "the second pane's page is being drawn again");
+    assert!(page_size(h.state(), second).is_none(), "the second pane's page is being drawn again");
     wait(&mut h, "both panes drawn again", |s| portrait(s, first) && portrait(s, second));
 }
 
@@ -202,11 +222,13 @@ fn split_again_or_closing_a_panes_last_tab_ends_split_view() {
     // Split right with a.pdf (not the tab shown): it moves to the second pane. Closing it there,
     // the pane's last tab, ends split view and closes only that tab.
     let a = index(&h, "a.pdf");
-    h.state_mut().split_tab(a, false);
+    let ctx = h.ctx.clone();
+    h.state_mut().split_tab(&ctx, a, false);
     h.run_steps(3);
     assert_eq!(h.state().views[index(&h, "a.pdf")].place(), Place::Second);
     let a = index(&h, "a.pdf");
-    h.state_mut().request_close_tab(a);
+    let ctx_h = h.ctx.clone();
+    h.state_mut().request_close_tab(&ctx_h, a);
     h.run_steps(3);
     assert!(h.state().panes.split.is_none());
     assert_eq!(h.state().views.len(), 1);
@@ -214,12 +236,13 @@ fn split_again_or_closing_a_panes_last_tab_ends_split_view() {
     // The same document in both panes: closing one view keeps the document and its edits.
     h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
     h.run_steps(3);
-    assert!(h.state_mut().execute("page.rotate"));
+    assert!(h.execute("page.rotate"));
     h.run_steps(2);
     let second = h.state().views.iter().position(|v| v.place() == Place::Second).unwrap();
-    h.state_mut().request_close_tab(second);
+    let ctx_h = h.ctx.clone();
+    h.state_mut().request_close_tab(&ctx_h, second);
     h.run_steps(3);
-    assert!(h.state().close_request.is_none(), "no save prompt: the document is still open");
+    assert!(h.query_by_role_and_label(Role::Button, &dont_save()).is_none(), "no save prompt: the document is still open");
     assert!(h.state().panes.split.is_none());
     assert_eq!(h.state().views.len(), 1);
     assert!(h.state().session.get(h.state().views[0].id).unwrap().dirty, "its edit is still there");
@@ -234,7 +257,8 @@ fn the_pane_last_clicked_is_the_one_menus_and_keys_act_on() {
     // left.pdf, opened last, is the tab shown; right.pdf goes to the second pane.
     let mut h = harness(&["right.pdf", "left.pdf"]);
     let right = index(&h, "right.pdf");
-    h.state_mut().split_tab(right, false);
+    let ctx = h.ctx.clone();
+    h.state_mut().split_tab(&ctx, right, false);
     h.run_steps(4);
     let (left, right) = (index(&h, "left.pdf"), index(&h, "right.pdf"));
     let (lid, rid) = (h.state().views[left].id, h.state().views[right].id);
@@ -242,7 +266,7 @@ fn the_pane_last_clicked_is_the_one_menus_and_keys_act_on() {
     let at = h.state().views[left].viewport_rect().center();
     click_at(&mut h, at);
     assert_eq!(h.state().active, Some(left));
-    h.state_mut().run_command("page.rotate");
+    crate::support::fire_menu(&mut h, "page.rotate");
     h.run_steps(2);
     assert!(h.state().session.get(lid).unwrap().dirty);
     assert!(!h.state().session.get(rid).unwrap().dirty);
@@ -250,11 +274,11 @@ fn the_pane_last_clicked_is_the_one_menus_and_keys_act_on() {
     let at = h.state().views[right].viewport_rect().center();
     click_at(&mut h, at);
     assert_eq!(h.state().active, Some(right));
-    h.state_mut().run_command("page.rotate");
+    crate::support::fire_menu(&mut h, "page.rotate");
     h.run_steps(2);
     assert!(h.state().session.get(rid).unwrap().dirty);
     // The main strip still marks the tab its pane shows, and the window title names it.
-    assert_eq!(h.get_by_role_and_label(Role::Tab, "left.pdf (edited)").accesskit_node().is_selected(), Some(true));
+    assert_eq!(h.get_by_role_and_label(Role::Tab, "left.pdf, modified").accesskit_node().is_selected(), Some(true));
     assert!(h.state().window_title.starts_with("left.pdf"), "{}", h.state().window_title);
 }
 
@@ -266,17 +290,16 @@ fn a_tab_dropped_on_the_right_half_of_the_page_splits_right_with_it() {
     assert!(h.state().panes.split.is_some(), "dropped on the right half: split view");
     assert_eq!(h.state().views[index(&h, "one.pdf")].place(), Place::Second);
     assert_eq!(h.state().views[index(&h, "two.pdf")].place(), Place::Main);
-    // Dragged back onto the main strip, it rejoins it and split view ends.
+    // Dragged back onto a tab of the main strip, it rejoins it and split view ends.
     let strip = h.get_by_role_and_label(Role::Tab, "two.pdf").rect();
-    drag_tab(&mut h, "one.pdf", strip.right_center() + egui::vec2(40.0, 0.0));
+    drag_tab(&mut h, "one.pdf", strip.center());
     assert!(h.state().panes.split.is_none());
     assert_eq!(places(&h), [Place::Main, Place::Main]);
-    // Let go outside the window, a tab moves along the strip as before split view (here to the
-    // front), and nothing splits.
+    // Let go outside the window, the strip keeps its order and nothing splits.
     let ids: Vec<_> = h.state().views.iter().map(|v| v.id).collect();
     drag_tab(&mut h, "two.pdf", egui::pos2(-200.0, 300.0));
     assert!(h.state().panes.split.is_none());
-    assert_eq!(h.state().views.iter().map(|v| v.id).collect::<Vec<_>>(), [ids[1], ids[0]]);
+    assert_eq!(h.state().views.iter().map(|v| v.id).collect::<Vec<_>>(), [ids[0], ids[1]]);
 }
 
 /// Regression: closing the second pane's tab from its own strip, with the same document in both
@@ -301,7 +324,7 @@ fn closing_the_second_panes_tab_from_its_strip_keeps_the_program_running() {
 
 /// Fill & Sign text typed in `tab` and not committed yet.
 fn type_in(h: &mut Harness<'static, PdfCraftApp>, tab: usize, text: &str) {
-    h.state_mut().views[tab].fill_text = Some(pdfcraft_ui_egui::fill_sign::TypeBox {
+    h.state_mut().views[tab].session.fill_text = Some(pdfcraft_ui_egui::fill_sign::TypeBox {
         page: 0,
         at: [40.0, 40.0],
         text: text.into(),
@@ -339,22 +362,24 @@ fn closing_either_pane_with_pending_typing_keeps_the_text_once() {
         let closing = h.state().views.iter().position(|v| (v.place() == Place::Second) == close_second).unwrap();
         let staying = h.state().views[1 - closing].view_key();
         type_in(&mut h, closing, "typed");
-        h.state_mut().request_close_tab(closing);
+        h.state_mut().request_close_tab(&egui::Context::default(), closing);
         h.run_steps(3);
-        assert!(h.state().close_request.is_none(), "nothing to ask: the typing is in the document (second pane: {close_second})");
+        assert!(h.query_by_label("Don't save").is_none(), "nothing to ask: the typing is in the document (second pane: {close_second})");
         assert_eq!(h.state().views.len(), 1, "only the view asked about closed");
         assert_eq!(h.state().views[0].view_key(), staying, "the other view stayed");
         assert_eq!(notes(&h, id, "typed"), (before + 1, 1), "the text is in the document once");
         let doc = h.state().session.get(id).unwrap();
         assert!(doc.dirty, "the document is marked changed");
         assert_eq!(doc.saved_bytes(), saved, "and nothing was written: committing isn't saving");
-        assert!(h.state().views[0].fill_text.is_none());
+        assert!(h.state().views[0].session.fill_text.is_none());
         // The view that stays shows the document as it is now.
-        assert!(h.state().views[0].comments.selection().iter().all(|&(p, i)| doc.info.annotations.iter().any(|a| (a.page, a.index) == (p, i))));
-        assert!(h.state_mut().execute("edit.undo"));
+        assert!(
+            h.state().views[0].session.comments.selection().iter().all(|&(p, i)| doc.info.annotations.iter().any(|a| (a.page, a.index) == (p, i)))
+        );
+        assert!(h.state_mut().execute(&egui::Context::default(), "edit.undo"));
         h.run_steps(2);
         assert_eq!(notes(&h, id, "typed"), (before, 0), "Undo takes the text out");
-        assert!(h.state_mut().execute("edit.redo"));
+        assert!(h.state_mut().execute(&egui::Context::default(), "edit.redo"));
         h.run_steps(2);
         assert_eq!(notes(&h, id, "typed"), (before + 1, 1), "Redo puts it back, once");
     }
@@ -366,20 +391,20 @@ fn closing_either_pane_with_pending_typing_keeps_the_text_once() {
 fn closing_the_last_view_with_pending_typing_still_asks() {
     let mut h = harness(&["a.pdf", "b.pdf"]);
     let a = index(&h, "a.pdf");
-    h.state_mut().split_tab(a, false);
+    h.state_mut().split_tab(&egui::Context::default(), a, false);
     h.run_steps(3);
     let a = index(&h, "a.pdf");
     assert_eq!(h.state().views[a].place(), Place::Second);
     let id = h.state().views[a].id;
     type_in(&mut h, a, "typed");
-    h.state_mut().request_close_tab(a);
+    h.state_mut().request_close_tab(&egui::Context::default(), a);
     h.run_steps(2);
-    assert_eq!(h.state().close_request, Some(pdfcraft_ui_egui::CloseRequest::Tab(h.state().views[a].key)), "asked about");
-    let ctx = h.ctx.clone();
-    h.state_mut().resolve_close(&ctx, None);
+    h.get_by_label("Don't save");
+    // Cancel.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
     h.run_steps(2);
     assert!(h.state().session.get(id).is_some(), "Cancel keeps the document open");
-    assert_eq!(h.state().views[index(&h, "a.pdf")].fill_text.as_ref().map(|t| t.text.as_str()), Some("typed"), "with its text");
+    assert_eq!(h.state().views[index(&h, "a.pdf")].session.fill_text.as_ref().map(|t| t.text.as_str()), Some("typed"), "with its text");
 }
 
 /// Ending split view, or dragging a tab into the pane that shows its document, closes a second
@@ -397,7 +422,7 @@ fn ending_split_view_keeps_a_view_with_pending_typing() {
     assert!(h.state().panes.split.is_none());
     assert_eq!(h.state().views.len(), 2, "the view with typing stayed");
     assert_eq!(places(&h), [Place::Main, Place::Main]);
-    assert!(h.state().views.iter().any(|v| v.fill_text.as_ref().is_some_and(|t| t.text == "kept")), "with its text");
+    assert!(h.state().views.iter().any(|v| v.session.fill_text.as_ref().is_some_and(|t| t.text == "kept")), "with its text");
     // Without typing, ⌘\ twice leaves one view, as upstream's does.
     let mut h = harness(&["a.pdf"]);
     h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
@@ -412,7 +437,7 @@ fn ending_split_view_keeps_a_view_with_pending_typing() {
     type_in(&mut h, second, "moved");
     let moved = h.state_mut().move_tab_to(second, Place::Main).expect("the tab");
     h.run_steps(2);
-    assert_eq!(h.state().views[moved].fill_text.as_ref().map(|t| t.text.as_str()), Some("moved"));
+    assert_eq!(h.state().views[moved].session.fill_text.as_ref().map(|t| t.text.as_str()), Some("moved"));
     assert_eq!(h.state().views.len(), 2);
 }
 
@@ -436,14 +461,14 @@ fn split_view_duplicate_tab_and_tile_view_work_together() {
     h.state_mut().set_view_layout(pdfcraft_ui_egui::ViewLayout::Tiles);
     h.run_steps(6);
     assert_eq!(h.state().views.len(), 3, "Tile View closes no view");
-    assert!(h.state_mut().execute("page.rotate"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "page.rotate"));
     h.run_steps(4);
     let version = h.state().session.get(id).unwrap().edit_generation();
     assert!(h.state().views.iter().all(|v| v.content_seen().is_some_and(|(g, _)| g == version)), "every view caught up with the edit");
     h.state_mut().set_view_layout(pdfcraft_ui_egui::ViewLayout::Tabs);
     h.run_steps(4);
     assert_eq!(h.state().views.len(), 3, "back in Tab View, every view is still there");
-    assert_eq!(h.state().views[2].current, 2, "the duplicate kept its page");
+    assert_eq!(h.state().views[2].current(), 2, "the duplicate kept its page");
     assert!(h.state().panes.split.is_some(), "and split view is still on");
 }
 
@@ -483,9 +508,9 @@ fn the_hotbar_and_tool_keys_work_in_split_view() {
 fn the_active_panes_line_is_drawn_under_an_open_menu() {
     let mut h = harness(&["right.pdf", "left.pdf"]);
     // With the tools pane closed, the main pane starts under the tabs.
-    h.state_mut().set_option("left", "closed").unwrap();
+    h.state_mut().set_option(&egui::Context::default(), "left", "closed").unwrap();
     let right = index(&h, "right.pdf");
-    h.state_mut().split_tab(right, false);
+    h.state_mut().split_tab(&egui::Context::default(), right, false);
     h.run_steps(4);
     let left = index(&h, "left.pdf");
     let at = h.state().views[left].viewport_rect().center();

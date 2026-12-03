@@ -1,10 +1,11 @@
+// Modified by the PdfCraft Overlay fork (sefr-14/pdfcraft); changes are recorded in its Git history.
 //! The tool keys (this fork, KEY.1): plain letters that pick a tool, as engineering PDF tools
 //! have them. One key, or two typed one after the other (not held together):
 //!
 //! | Keys | Tool |
 //! |---|---|
 //! | V | Select |
-//! | P, or hold Space | Hand |
+//! | P (hold Space: upstream's momentary Hand) | Hand |
 //! | H | Highlight |
 //! | D, then I | Distance measurement |
 //! | D, then L | Draw a line |
@@ -93,27 +94,15 @@ pub(crate) fn dialog_rows() -> Vec<(String, String)> {
 impl PdfCraftApp {
     /// The tool keys and Space for Hand (see the module docs), for view `i`, from `logic`.
     pub(crate) fn tool_keys(&mut self, i: usize, ctx: &egui::Context) {
-        let (now, clicked, modified) = ctx.input(|input| (input.time, input.pointer.any_pressed(), !input.modifiers.is_none()));
-        let space = crate::page_keys::PageKeys::held(ctx, Key::Space);
-        if let Some(previous) = self.space_hand
-            && !space
-        {
-            self.space_hand = None;
-            if self.quick_tool == QuickTool::Hand {
-                self.quick_tool = previous;
-            }
-        }
+        // Holding Space for a temporary Hand is upstream's canvas's own (its momentary tools).
+        let (now, clicked) = ctx.input(|input| (input.time, input.pointer.any_pressed()));
         let Some(view) = self.views.get(i).map(|v| v.key) else { return };
-        let free = self.dialog.is_none()
-            && !self.palette_open
+        let free = !self.covers_pages()
             && !ctx.egui_wants_keyboard_input()
-            && self.views.get(i).is_some_and(|v| v.forms.focus.is_none())
+            && self.views.get(i).is_some_and(|v| v.session.forms.focus.is_none())
             && !craft_menu::bar::is_open(ctx)
             && !craft_menu::bar::is_focused(ctx)
-            && !egui::Popup::is_any_open(ctx)
-            // Nor while something covers the pages (upstream's page keys, SYNC.17): the hotbar's
-            // tools window, a prompt, the OCR Verify screen.
-            && !self.page_keys.over();
+            && !egui::Popup::is_any_open(ctx);
         // A pair waiting too long, in another view, behind a dialog or a click, is dropped.
         if self.pending_keys.is_some_and(|p| now - p.at > SEQUENCE_TIMEOUT || p.view != view || !free || clicked) {
             self.pending_keys = None;
@@ -161,23 +150,13 @@ impl PdfCraftApp {
                 }
             });
             match run {
-                Some(Action::Select) => {
-                    self.quick_tool = QuickTool::Select;
-                    self.space_hand = None;
-                }
-                Some(Action::Hand) => {
-                    self.quick_tool = QuickTool::Hand;
-                    self.space_hand = None;
-                }
+                Some(Action::Select) => self.quick_tool = QuickTool::Select,
+                Some(Action::Hand) => self.quick_tool = QuickTool::Hand,
                 Some(Action::Command(id)) => {
-                    self.execute(id);
+                    self.execute(ctx, id);
                 }
                 None => {}
             }
-        }
-        if space && !modified && self.space_hand.is_none() && self.quick_tool != QuickTool::Hand {
-            self.space_hand = Some(self.quick_tool);
-            self.quick_tool = QuickTool::Hand;
         }
     }
 

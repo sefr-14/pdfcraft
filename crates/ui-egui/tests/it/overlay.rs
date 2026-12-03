@@ -71,12 +71,13 @@ fn harness() -> Harness<'static, PdfCraftApp> {
 
 /// The app with document A (the active tab) and document B open.
 fn harness_with(a: Vec<u8>, b: Vec<u8>) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1500.0, 1000.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1500.0, 1000.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::inline_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
         // B first, so A (the active tab) is the second.
-        app.open_bytes("rev-b.pdf", None, b).unwrap();
-        app.open_bytes("rev-a.pdf", None, a).unwrap();
+        app.open_bytes(&egui::Context::default(), "rev-b.pdf", None, b).unwrap();
+        app.open_bytes(&egui::Context::default(), "rev-a.pdf", None, a).unwrap();
         app
     });
     h.run_steps(4);
@@ -85,7 +86,7 @@ fn harness_with(a: Vec<u8>, b: Vec<u8>) -> Harness<'static, PdfCraftApp> {
 
 /// The wizard opened on A and taken to step 4, Sheet size & Alignment.
 fn to_sheet_and_alignment(h: &mut Harness<'static, PdfCraftApp>) {
-    assert!(h.state_mut().execute("doc.overlay"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "doc.overlay"));
     h.run_steps(3);
     for _ in 0..3 {
         next(h);
@@ -138,7 +139,7 @@ fn the_toolbar_button_opens_the_wizard() {
 fn back_and_next_keep_settings_and_generate_opens_a_layered_tab() {
     let mut h = harness();
     let sources: Vec<_> = h.state().views.iter().map(|v| h.state().session.get(v.id).unwrap().bytes.clone()).collect();
-    assert!(h.state_mut().execute("doc.overlay"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "doc.overlay"));
     h.run_steps(3);
     h.get_by_label("1. Documents");
     next(&mut h);
@@ -376,15 +377,16 @@ fn text_of(h: &Harness<'static, PdfCraftApp>, label: &str) -> String {
 fn pages_step_compare_as_arrows_and_re_pairing() {
     // Renders pixels when PDFCRAFT_SHOT asks for screenshots: one wgpu device at a time.
     let _gpu = std::env::var_os("PDFCRAFT_SHOT").map(|_| crate::gpu());
-    let mut h = Harness::builder().with_size(egui::vec2(1500.0, 1000.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("new.pdf", None, sheets(7)).unwrap();
-        app.open_bytes("old.pdf", None, sheets(6)).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1500.0, 1000.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::inline_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "new.pdf", None, sheets(7)).unwrap();
+        app.open_bytes(&egui::Context::default(), "old.pdf", None, sheets(6)).unwrap();
         app
     });
     h.run_steps(4);
-    assert!(h.state_mut().execute("doc.overlay"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "doc.overlay"));
     h.run_steps(3);
     next(&mut h);
     h.get_by_label("2. Pages");
@@ -949,7 +951,7 @@ fn fit_of_spots(h: &mut Harness<'static, PdfCraftApp>) -> [f64; 4] {
 #[test]
 fn wheel_pans_ctrl_wheel_zooms_and_nothing_selects() {
     let mut h = harness();
-    h.state_mut().set_option("animation_effects", "off").unwrap();
+    h.state_mut().set_option(&egui::Context::default(), "animation_effects", "off").unwrap();
     to_sheet_and_alignment(&mut h);
     wait_for_drawings(&mut h, false);
     let no_point = |h: &Harness<'static, PdfCraftApp>| disabled(h, "Undo last point");
@@ -1066,7 +1068,7 @@ fn sheets_with_undeclared_layer(n: usize, off: bool) -> Vec<u8> {
 
 /// From step 1 to step 6 with the default pairing and no points.
 fn to_generate(h: &mut Harness<'static, PdfCraftApp>) {
-    assert!(h.state_mut().execute("doc.overlay"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "doc.overlay"));
     h.run_steps(3);
     for _ in 0..5 {
         next(h);
@@ -1129,7 +1131,7 @@ fn an_undeclared_layer_on_three_pages_is_one_decision() {
 #[test]
 fn a_late_preview_leaves_the_generate_list_alone() {
     let mut h = harness_with(sheets_with_undeclared_layer(3, true), sheets(3));
-    assert!(h.state_mut().execute("doc.overlay"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "doc.overlay"));
     h.run_steps(3);
     for _ in 0..4 {
         next(&mut h);

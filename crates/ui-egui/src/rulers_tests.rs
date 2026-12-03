@@ -22,9 +22,10 @@ fn file(name: &str) -> (String, Vec<u8>) {
 }
 
 fn harness(width: f32, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(vec2(width, 1000.0)).build_eframe(move |_| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
+    let mut h = Harness::builder().with_size(vec2(width, 1000.0)).build_eframe(move |cc| {
+        crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
         setup(&mut app);
         app
     });
@@ -34,7 +35,7 @@ fn harness(width: f32, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harnes
 
 fn open(app: &mut PdfCraftApp, (path, bytes): &(String, Vec<u8>)) {
     let name = std::path::Path::new(path).file_name().unwrap().to_string_lossy().into_owned();
-    app.open_bytes(&name, Some(path.clone()), bytes.clone()).unwrap();
+    app.open_bytes(&egui::Context::default(), &name, Some(path.clone()), bytes.clone()).unwrap();
 }
 
 fn prefs(h: &Harness<'static, PdfCraftApp>, view: usize) -> crate::doc_prefs::ViewPrefs {
@@ -108,10 +109,10 @@ fn rulers_show_per_pdf_take_their_strips_and_dont_change_the_pdf() {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::R);
     h.run_steps(3);
     assert!(prefs(&h, 1).rulers, "⌘R / Ctrl+R");
-    assert!(h.state_mut().execute("view.rulers"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "view.rulers"));
     h.run_steps(2);
     assert!(!prefs(&h, 1).rulers);
-    assert!(h.state_mut().execute("view.guides"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "view.guides"));
     assert!(!prefs(&h, 1).guides_shown);
     untouched(&mut h, idb, &b_bytes);
     assert!(prefs(&h, 0).rulers && !prefs(&h, 0).guides_shown, "and the first keeps its own");
@@ -126,19 +127,19 @@ fn rulers_and_their_unit_are_remembered_per_pdf_across_a_restart() {
         open(app, &b);
     });
     h.state_mut().active = Some(0);
-    h.state_mut().set_option("rulers", "on").unwrap();
-    h.state_mut().set_option("ruler_unit", "mm").unwrap();
+    h.state_mut().set_option(&egui::Context::default(), "rulers", "on").unwrap();
+    h.state_mut().set_option(&egui::Context::default(), "ruler_unit", "mm").unwrap();
     h.state_mut().active = Some(1);
-    h.state_mut().set_option("guides", "off").unwrap();
-    assert!(h.state_mut().set_option("ruler_unit", "furlong").is_err());
-    assert!(h.state_mut().set_option("rulers", "maybe").is_err());
+    h.state_mut().set_option(&egui::Context::default(), "guides", "off").unwrap();
+    assert!(h.state_mut().set_option(&egui::Context::default(), "ruler_unit", "furlong").is_err());
+    assert!(h.state_mut().set_option(&egui::Context::default(), "rulers", "maybe").is_err());
     h.run_steps(2);
     assert!(h.state().doc_prefs.changed(), "due a write of the settings file");
-    let saved = h.state().persist();
+    let saved = h.state().settings_snapshot();
 
     // Restart, opening the files in the other order.
     let h = harness(1600.0, move |app| {
-        app.restore(&saved);
+        app.apply_settings(&saved);
         open(app, &b2);
         open(app, &a2);
     });
@@ -158,7 +159,7 @@ fn each_tile_has_its_documents_rulers_and_duplicate_tabs_share_them() {
     });
     assert_eq!(h.state().views.len(), 3);
     let before: Vec<egui::Rect> = (0..3).map(|i| viewport(&h, i)).collect();
-    h.state_mut().set_option("rulers", "on").unwrap();
+    h.state_mut().set_option(&egui::Context::default(), "rulers", "on").unwrap();
     h.run_steps(4);
     assert!(prefs(&h, 0).rulers && prefs(&h, 1).rulers, "both tabs of the PDF");
     for (i, was) in before.iter().enumerate().take(2) {
@@ -168,7 +169,7 @@ fn each_tile_has_its_documents_rulers_and_duplicate_tabs_share_them() {
     // Each tile's page view keeps its own zoom.
     h.state_mut().views[1].set_zoom(2.0);
     h.run_steps(3);
-    assert!((h.state().views[0].zoom - h.state().views[1].zoom).abs() > 0.1);
+    assert!((h.state().views[0].zoom() - h.state().views[1].zoom()).abs() > 0.1);
 }
 
 // Guides (this fork, OV11): pulled out of the rulers or made by double-clicking them; moved,
@@ -265,7 +266,7 @@ fn left_ruler(h: &Harness<'static, PdfCraftApp>, view: usize, y: f32) -> Pos2 {
 
 /// Within half a screen point at the view's zoom.
 fn near(got: f64, want: f64, h: &Harness<'static, PdfCraftApp>, view: usize) -> bool {
-    (got - want).abs() <= 0.6 / f64::from(h.state().views[view].zoom).max(0.01)
+    (got - want).abs() <= 0.6 / f64::from(h.state().views[view].zoom()).max(0.01)
 }
 
 #[test]
@@ -274,7 +275,7 @@ fn guides_pulled_out_of_the_rulers_land_on_the_page_and_come_back_after_a_restar
     let (again, bytes) = (file.clone(), file.1.clone());
     let mut h = harness(1600.0, move |app| open(app, &file));
     let id = h.state().views[0].id;
-    h.state_mut().set_option("rulers", "on").unwrap();
+    h.state_mut().set_option(&egui::Context::default(), "rulers", "on").unwrap();
     h.run_steps(4);
 
     // Down from the top ruler onto the line at y = 150: a horizontal guide there.
@@ -334,11 +335,11 @@ fn guides_pulled_out_of_the_rulers_land_on_the_page_and_come_back_after_a_restar
     assert!(g.y.is_empty() && g.x.len() == 1 && near(g.x[0], 300.0, &h, 0), "{g:?}");
     untouched(&mut h, id, &bytes);
     let before = [guides_of(&h, 0, 0), guides_of(&h, 0, 1)];
-    let saved = h.state().persist();
+    let saved = h.state().settings_snapshot();
 
     // Restart at another zoom: the same guides, on the same drawing lines.
     let mut h = harness(1600.0, move |app| {
-        app.restore(&saved);
+        app.apply_settings(&saved);
         open(app, &again);
     });
     assert_eq!([guides_of(&h, 0, 0), guides_of(&h, 0, 1)], before);
@@ -406,7 +407,7 @@ fn the_hand_tool_moves_selects_and_deletes_guides_and_escape_puts_one_back() {
     let p = on_page(&h, 0, 0, 120.0, 220.0);
     click(&mut h, p);
     assert_eq!(h.state().views[0].guides.selected, Some(x));
-    h.state_mut().views[0].comments.selected = Some((0, 0));
+    h.state_mut().views[0].session.comments.select_only((0, 0));
     h.key_press(egui::Key::Delete);
     h.run_steps(3);
     assert_eq!(guides_of(&h, 0, 0).x, Vec::<f64>::new());
@@ -424,7 +425,7 @@ fn the_hand_tool_moves_selects_and_deletes_guides_and_escape_puts_one_back() {
     assert_eq!(h.state().views[0].guides.selected, None);
 
     // Hidden guides take no input: the press pans instead, and Delete deletes nothing.
-    assert!(h.state_mut().execute("view.guides"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "view.guides"));
     h.run_steps(2);
     let from = on_page(&h, 0, 0, 250.0, moved.at);
     drag(&mut h, from, from + vec2(0.0, -80.0), 6, false);
@@ -513,7 +514,7 @@ fn clearing_guides_and_two_tabs_of_one_pdf() {
     assert_eq!(h.state().views.len(), 2);
     let id = h.state().views[0].id;
     h.state_mut().active = Some(1);
-    h.state_mut().set_option("rulers", "on").unwrap();
+    h.state_mut().set_option(&egui::Context::default(), "rulers", "on").unwrap();
     h.run_steps(4);
     // Made in the second tab, the guide is the first tab's too.
     let target = on_page(&h, 1, 0, 230.0, 150.0);
@@ -531,7 +532,7 @@ fn clearing_guides_and_two_tabs_of_one_pdf() {
     let q = on_page(&h, 0, 0, 250.0, 90.0);
     drag(&mut h, p, q, 6, false);
     assert!(near(guides_of(&h, 1, 0).y[0], 90.0, &h, 0), "{:?}", guides_of(&h, 1, 0));
-    assert!((h.state().views[0].zoom - h.state().views[1].zoom).abs() > 0.1);
+    assert!((h.state().views[0].zoom() - h.state().views[1].zoom()).abs() > 0.1);
 
     // Clear Guides on Page from the ruler's menu: this page's only.
     {
@@ -547,14 +548,13 @@ fn clearing_guides_and_two_tabs_of_one_pdf() {
     assert_eq!(guides_of(&h, 0, 0), Default::default());
     assert_eq!(guides_of(&h, 1, 2).y, vec![33.0], "another page keeps its guides");
     // Clear All Guides from the palette's command.
-    assert!(h.state_mut().execute("view.clear_guides"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "view.clear_guides"));
     h.run_steps(2);
     assert_eq!(guides_of(&h, 1, 2), Default::default());
     untouched(&mut h, id, &bytes);
-    let saved = h.state().persist();
-    let stored: serde_json::Value = serde_json::from_str(&saved).unwrap();
-    let entry =
-        stored["document_views"]["docs"].as_array().unwrap().iter().find(|d| d["path"].as_str().is_some_and(|p| p.ends_with("tabs.pdf"))).cloned();
+    let saved = h.state().settings_snapshot();
+    let stored: serde_json::Value = serde_json::from_str(saved.overlay.document_views.as_deref().unwrap_or("{}")).unwrap();
+    let entry = stored["docs"].as_array().unwrap().iter().find(|d| d["path"].as_str().is_some_and(|p| p.ends_with("tabs.pdf"))).cloned();
     assert_eq!(entry.map(|e| e["guides"].clone()), Some(serde_json::json!([])), "cleared in the settings too");
 }
 
@@ -567,7 +567,7 @@ fn guides_are_drawn_with_page_gaps_on_and_off() {
     let id = h.state().views[0].id;
     h.state_mut().doc_prefs.add_guide(id, 0, Axis::Y, 150.0).unwrap();
     for gaps in [true, false] {
-        h.state_mut().views[0].show_page_gaps = gaps;
+        h.state_mut().views[0].view.page_gaps = gaps;
         h.run_steps(3);
         let drawn = h.output().shapes.iter().any(|c| matches!(&c.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == guides::GUIDE));
         assert!(drawn, "page gaps {gaps}: the guide is drawn");

@@ -1,3 +1,4 @@
+// Modified by the PdfCraft Overlay fork (sefr-14/pdfcraft); changes are recorded in its Git history.
 //! Guides on the pages (this fork, OV11), as in Foxit PDF Reader: made by dragging from a ruler or
 //! double-clicking it ([`crate::rulers`]); with the Hand tool, a guide is moved by dragging it and
 //! selected by clicking it, and Delete removes the selected one. They are drawn over the page as
@@ -5,14 +6,12 @@
 //! show them. Every view of a document shows the same guides ([`crate::doc_prefs`]); which one is
 //! selected or dragged is the view's own.
 
-use egui::{Pos2, Rect, Stroke, vec2};
+use egui::{Pos2, Stroke, vec2};
 use pdfcraft_engine::DocId;
 use pdfcraft_render::{DocInfo, PageInfo};
 
 use crate::canvas::{DocView, PageXform};
 use crate::doc_prefs::{Axis, DocPrefs, GuideRef, PageGuides};
-use crate::page_cursor::Layer;
-use crate::page_pointer::PagePointer;
 
 /// How near (points) the pointer must be to a guide to take it.
 pub(crate) const REACH: f32 = 4.0;
@@ -26,7 +25,7 @@ pub struct GuideView {
     pub drag: Option<GuideDrag>,
     /// A guide being pulled out of a ruler: from the top one (a horizontal guide) or the left.
     pub pulling: Option<Pull>,
-    /// Where the pages' pointer (`PagePointer`) was this frame, for the rulers' marks.
+    /// Where the pointer was over the pages this frame, for the rulers' marks.
     pub pointer: Option<Pos2>,
 }
 
@@ -110,82 +109,54 @@ fn horizontal(seg: [Pos2; 2]) -> bool {
     (seg[0].y - seg[1].y).abs() < (seg[0].x - seg[1].x).abs()
 }
 
-fn distance(p: Pos2, [a, b]: [Pos2; 2]) -> f32 {
-    let ab = b - a;
-    let len = ab.length_sq();
-    let t = if len > 0.0 { ((p - a).dot(ab) / len).clamp(0.0, 1.0) } else { 0.0 };
-    p.distance(a + ab * t)
+/// What the Hand tool did to a guide in a pass, from the guide's page part (SYNC.18b: guides are
+/// page parts, so a press on one is the guide's and never also pans).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum GuideInput {
+    /// The press went down on `guide`: it is taken and selected.
+    Take(GuideRef),
+    /// The press holding `guide` moved to this screen point.
+    Move(GuideRef, Pos2),
+    /// The press let go.
+    Release,
 }
 
-/// The guide under `p` in this frame's (or the last frame's) page positions, nearest first, and
-/// whether it shows horizontal.
-pub(crate) fn hit(view: &DocView, info: &DocInfo, prefs: &DocPrefs, id: DocId, p: Pos2) -> Option<(GuideRef, bool)> {
-    let state = prefs.state(id).filter(|s| s.prefs.guides_shown)?;
-    let mut best: Option<(f32, GuideRef, bool)> = None;
-    for (i, xf) in &view.screen_xforms {
-        let (Some(page), Some(guides)) = (info.pages.get(*i), state.page(*i)) else { continue };
-        if !xf.rect.expand(REACH).contains(p) {
-            continue;
-        }
-        for axis in [Axis::X, Axis::Y] {
-            for &at in guides.axis(axis) {
-                let seg = segment(page, xf, axis, at);
-                let d = distance(p, seg);
-                if d <= REACH && best.is_none_or(|(b, ..)| d < b) {
-                    best = Some((d, GuideRef { page: *i, axis, at }, horizontal(seg)));
-                }
-            }
-        }
-    }
-    best.map(|(_, g, h)| (g, h))
+/// The guides of one page shown at `xf`: each with its line on screen and whether it shows
+/// horizontal.
+pub(crate) fn lines(page: &PageInfo, xf: &PageXform, index: usize, guides: &PageGuides) -> Vec<(GuideRef, [Pos2; 2], bool)> {
+    [Axis::X, Axis::Y]
+        .into_iter()
+        .flat_map(|axis| guides.axis(axis).iter().map(move |&at| (axis, at)))
+        .map(|(axis, at)| {
+            let seg = segment(page, xf, axis, at);
+            (GuideRef { page: index, axis, at }, seg, horizontal(seg))
+        })
+        .collect()
 }
 
-/// The guides' part of the page view before the pages are laid out: with the Hand tool (`hand`:
-/// the active view, nothing over the page) whether a guide holds the pointer, so the press
-/// doesn't also pan. Without it nothing is selected or held. Reads no input: the pointer is the
-/// pages' own, read where they are drawn ([`pointer_input`]).
-pub(crate) fn before_pages(view: &mut DocView, prefs: &DocPrefs, id: DocId, hand: bool) -> bool {
-    if !hand {
-        view.guides.selected = None;
-        view.guides.drag = None;
-        return false;
-    }
+/// The guides of every page of document `id`, when they are shown.
+pub(crate) fn of_document(prefs: &DocPrefs, id: DocId) -> Vec<(usize, PageGuides)> {
+    let Some(state) = prefs.state(id).filter(|s| s.prefs.guides_shown) else { return Vec::new() };
+    state.pages_with_guides().map(|(i, guides)| (i, guides.clone())).collect()
+}
+
+/// Apply what the Hand tool did to a guide this pass (`input`), or a press elsewhere on the pages
+/// (`pressed_elsewhere`), to `view` and the document's guides: a press on a guide takes it and
+/// selects it, a drag moves the guide taken (within its page), a release lets go, and a press
+/// elsewhere deselects. A guide moved or deleted from another tab meanwhile is let go of.
+pub(crate) fn apply_input(view: &mut DocView, info: &DocInfo, prefs: &mut DocPrefs, id: DocId, input: Option<GuideInput>, pressed_elsewhere: bool) {
     // Moved or deleted in another tab of the document.
     if view.guides.selected.is_some_and(|g| prefs.state(id).is_none_or(|s| !s.has(g) || !s.prefs.guides_shown)) {
         view.guides.selected = None;
     }
-    view.guides.drag.is_some()
-}
-
-/// What the guides' pointer input acts on: the document's guides (`prefs`, `id`), the page view's
-/// area on screen, and whether the Hand tool takes guides (see [`before_pages`]).
-pub(crate) struct GuideFrame<'a> {
-    pub(crate) prefs: &'a mut DocPrefs,
-    pub(crate) id: DocId,
-    pub(crate) area: Rect,
-    pub(crate) hand: bool,
-}
-
-/// The Hand tool on the guides, from the pages' pointer (`ptr`, [`PagePointer`]) and where the
-/// pages were last frame: a press on a guide takes it (and selects it), a drag moves the guide
-/// taken, a release lets go, and a press elsewhere deselects. The pointer over a guide it can take
-/// shows that it moves. What is drawn over the pages (a dialog, a menu, the quick bar) keeps all of
-/// this from happening through it, as `PagePointer` knows.
-pub(crate) fn pointer_input(view: &mut DocView, info: &DocInfo, ptr: &PagePointer, frame: &mut GuideFrame<'_>) {
-    let GuideFrame { prefs, id, area, hand } = frame;
-    let (prefs, id, area) = (&mut **prefs, *id, *area);
-    view.guides.pointer = ptr.pos;
-    if !*hand {
-        return;
-    }
-    if let Some(drag) = view.guides.drag {
-        if !ptr.primary_down {
-            view.guides.drag = None;
-        } else if drag.live
-            && let Some(p) = ptr.pos
-            && let Some((page, xf)) =
-                info.pages.get(drag.guide.page).zip(view.screen_xforms.iter().find(|(i, _)| *i == drag.guide.page).map(|(_, xf)| *xf))
-        {
+    match input {
+        Some(GuideInput::Take(guide)) => {
+            view.guides.selected = Some(guide);
+            view.guides.drag = Some(GuideDrag { guide, from: guide.at, live: true });
+        }
+        Some(GuideInput::Move(_, p)) => {
+            let Some(drag) = view.guides.drag.filter(|d| d.live) else { return };
+            let Some((page, xf)) = info.pages.get(drag.guide.page).zip(view.page_xform(drag.guide.page)) else { return };
             let [x, y] = to_user(page, &xf, p);
             let (lo, hi) = range(page, drag.guide.axis);
             let to = match drag.guide.axis {
@@ -204,23 +175,24 @@ pub(crate) fn pointer_input(view: &mut DocView, info: &DocInfo, ptr: &PagePointe
                 None => view.guides.drag = None,
             }
         }
-    } else if let Some(p) = ptr.pressed().filter(|p| area.contains(*p)) {
-        match hit(view, info, prefs, id, p) {
-            Some((guide, _)) => {
-                view.guides.selected = Some(guide);
-                view.guides.drag = Some(GuideDrag { guide, from: guide.at, live: true });
-            }
-            None => view.guides.selected = None,
+        Some(GuideInput::Release) => view.guides.drag = None,
+        None if pressed_elsewhere => {
+            view.guides.selected = None;
+            view.guides.drag = None;
         }
+        None => {}
     }
-    hover_cursor(view, info, prefs, id, ptr.within(area));
 }
 
-/// The guides of `pages` when the document's guides are shown, copied so the rulers can change them
-/// while the pages are drawn.
-pub(crate) fn shown(prefs: &DocPrefs, id: DocId, pages: &[usize]) -> Vec<(usize, PageGuides)> {
-    let Some(state) = prefs.state(id).filter(|s| s.prefs.guides_shown) else { return Vec::new() };
-    pages.iter().filter_map(|&i| Some((i, state.page(i)?.clone()))).collect()
+/// Paint the guides of the pages `view` placed this pass, over them: one device pixel wide, the
+/// selected one stronger.
+pub(crate) fn paint_view(painter: &egui::Painter, view: &DocView, info: &DocInfo, prefs: &DocPrefs, id: DocId, accent: egui::Color32) {
+    let Some(state) = prefs.state(id).filter(|s| s.prefs.guides_shown) else { return };
+    for (i, xf) in view.page_xforms() {
+        if let (Some(page), Some(guides)) = (info.pages.get(i), state.page(i)) {
+            paint(painter, page, &xf, i, guides, view.guides.selected, accent);
+        }
+    }
 }
 
 /// Escape on a guide held by the pointer: back where it was, and let go of. Returns whether one
@@ -259,25 +231,6 @@ pub(crate) fn paint(
     }
 }
 
-/// The pointer (`pointer`, from [`PagePointer`]) is over a guide the Hand tool can take, or one is
-/// held: show that it moves. The cursor is claimed, never set (SYNC.15): over a guide on the layer
-/// of what a drag moves whole, above the Hand tool's own; while one is dragged, on the drag's.
-fn hover_cursor(view: &mut DocView, info: &DocInfo, prefs: &DocPrefs, id: DocId, pointer: Option<Pos2>) {
-    let dragging = view.guides.drag.filter(|d| d.live);
-    let shown = match dragging {
-        Some(d) => info
-            .pages
-            .get(d.guide.page)
-            .zip(view.screen_xforms.iter().find(|(i, _)| *i == d.guide.page))
-            .map(|(page, (_, xf))| horizontal(segment(page, xf, d.guide.axis, d.guide.at))),
-        None => pointer.and_then(|p| hit(view, info, prefs, id, p)).map(|(_, h)| h),
-    };
-    if let Some(h) = shown {
-        let layer = if dragging.is_some() { Layer::Drag } else { Layer::Placed };
-        view.cursor.claim(layer, if h { egui::CursorIcon::ResizeVertical } else { egui::CursorIcon::ResizeHorizontal });
-    }
-}
-
 /// Delete or Backspace with a guide selected (and no text field taking the keys): delete it.
 /// The key is consumed, so a selected comment never goes with it.
 pub(crate) fn keys(ctx: &egui::Context, view: &mut DocView, prefs: &mut DocPrefs, id: DocId) {
@@ -297,7 +250,7 @@ pub(crate) fn keys(ctx: &egui::Context, view: &mut DocView, prefs: &mut DocPrefs
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::pos2;
+    use egui::{Rect, pos2};
 
     /// A page whose crop box is `crop`, turned by `rotate`, with `/UserUnit` `unit`.
     fn page(crop: [f32; 4], rotate: u16, unit: f32) -> PageInfo {
@@ -369,13 +322,5 @@ mod tests {
         assert!(horizontal(seg));
         let seg = segment(&p, &shown(&p, 1.0, 90, Pos2::ZERO), Axis::X, 300.0);
         assert!(!horizontal(seg), "turned back by the view");
-    }
-
-    #[test]
-    fn distance_to_a_segment() {
-        let seg = [pos2(0.0, 0.0), pos2(10.0, 0.0)];
-        assert_eq!(distance(pos2(5.0, 3.0), seg), 3.0);
-        assert_eq!(distance(pos2(13.0, 4.0), seg), 5.0);
-        assert_eq!(distance(pos2(1.0, 1.0), [pos2(1.0, 0.0), pos2(1.0, 0.0)]), 1.0);
     }
 }

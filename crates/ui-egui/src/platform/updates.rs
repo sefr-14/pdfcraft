@@ -106,6 +106,11 @@ pub(crate) struct Updates {
     pub(crate) installed_seq: u64,
     /// How long after the first frame a due reminder's check runs (tests shorten it).
     pub(crate) automatic_delay: Option<std::time::Duration>,
+    /// SYNC.18b: the staged update asks to quit on the next poll (which has the window's context).
+    pub(crate) quit_pending: bool,
+    /// SYNC.18b: the quit is asking the save questions (the close guard): when the guard ends
+    /// without the window closing, the quit was cancelled.
+    pub(crate) quit_asked: bool,
 }
 
 /// The current time (through `web_time`, which works on the web too).
@@ -136,13 +141,11 @@ impl PdfCraftApp {
             }
             let context = CheckContext { highest_seen_seq: self.updates.reminder.highest_seen_seq };
             let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = self.ctx.clone();
+            let wake = self.wake.clone();
             let spawned = std::thread::Builder::new().name("update-check".into()).spawn(move || {
                 // The receiver may be gone (the app quit): nothing to report to then.
                 let _ = tx.send(source(context));
-                if let Some(ctx) = ctx {
-                    ctx.request_repaint();
-                }
+                wake.wake();
             });
             self.updates.stage = match spawned {
                 Ok(_) => Stage::Checking { rx, automatic },
@@ -188,7 +191,7 @@ impl PdfCraftApp {
     }
 
     /// Each frame: pick up finished work and run a due reminder's check.
-    pub(crate) fn poll_updates(&mut self) {
+    pub(crate) fn poll_updates(&mut self, ctx: &egui::Context) {
         let started = *self.updates.started.get_or_insert_with(web_time::Instant::now);
         if !self.updates.automatic_done && started.elapsed() >= self.updates.automatic_delay.unwrap_or(AUTOMATIC_DELAY) {
             self.updates.automatic_done = true;
@@ -198,10 +201,16 @@ impl PdfCraftApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_update_workers();
+        if std::mem::take(&mut self.updates.quit_pending) && matches!(self.updates.stage, Stage::Quitting(_)) {
+            // Through the usual Save / Discard / Cancel questions; with nothing unsaved the window
+            // closes and the update is handed off as it does.
+            self.updates.quit_asked = !self.request_quit(ctx);
+        }
         if let Stage::Quitting(prepared) = &self.updates.stage
-            && !self.allow_quit
-            && self.close_request.is_none()
+            && self.updates.quit_asked
+            && self.close_guard.is_none()
         {
+            self.updates.quit_asked = false;
             // The quit was cancelled at a save prompt: nothing is installed.
             if let Some(installer) = &self.update_installer {
                 installer.abandon(prepared);
@@ -265,12 +274,10 @@ impl PdfCraftApp {
             let progress = Arc::new(Progress::default());
             progress.total.store(offer.size, Ordering::Relaxed);
             let (tx, rx) = std::sync::mpsc::channel();
-            let (job_offer, job_progress, ctx) = (offer.clone(), Arc::clone(&progress), self.ctx.clone());
+            let (job_offer, job_progress, wake) = (offer.clone(), Arc::clone(&progress), self.wake.clone());
             let spawned = std::thread::Builder::new().name("update-download".into()).spawn(move || {
                 let _ = tx.send(installer.prepare(&job_offer, &job_progress));
-                if let Some(ctx) = ctx {
-                    ctx.request_repaint();
-                }
+                wake.wake();
             });
             self.updates.stage = match spawned {
                 Ok(_) => Stage::Preparing { rx, progress, offer },
@@ -289,7 +296,7 @@ impl PdfCraftApp {
         if self.overlay.as_ref().is_some_and(|w| w.busy()) {
             reasons.push(tl!("Overlay compare is still working.").to_string());
         }
-        if self.progress_notice.is_some() || self.print_tasks.busy() {
+        if self.print_tasks.busy() {
             reasons.push(tl!("A background task (printing, optimizing…) is still running.").to_string());
         }
         if self.opening_documents() {
@@ -323,9 +330,8 @@ impl PdfCraftApp {
         }
         self.updates.stage = Stage::Quitting(prepared);
         self.updates.open = false;
-        if let Some(ctx) = self.ctx.clone() {
-            self.request_quit(&ctx);
-        }
+        self.updates.quit_pending = true;
+        self.wake.wake();
     }
 
     /// Called as the app quits: hand a staged update to the installer.
@@ -398,7 +404,8 @@ pub(crate) fn dialog(app: &mut PdfCraftApp, ctx: &egui::Context) {
             _ => tl!("Check for updates"),
         };
         ui.horizontal(|ui| {
-            ui.add(crate::icons::image("cloud", 22.0, t.accent));
+            let (icon, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+            crate::widgets::paint_icon(ui, icon, "cloud", t.accent);
             ui.label(egui::RichText::new(title).font(theme::semibold(16.0)));
         });
         ui.add_space(8.0);

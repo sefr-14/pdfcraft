@@ -8,12 +8,13 @@ use crate::comments::CommentTool;
 use crate::{PdfCraftApp, QuickTool, measure_ui};
 
 fn harness(documents: usize) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
         for n in 0..documents {
             let bytes = app.session.create_blank(612.0, 792.0, 2).unwrap();
-            app.open_bytes(&format!("plan{n}.pdf"), None, bytes.as_ref().clone()).unwrap();
+            app.open_bytes(&egui::Context::default(), &format!("plan{n}.pdf"), None, bytes.as_ref().clone()).unwrap();
         }
         app
     });
@@ -91,14 +92,14 @@ fn another_key_cancels_a_pair_and_counts_alone() {
 #[test]
 fn escape_drops_a_pair_and_nothing_else() {
     let mut h = harness(1);
-    h.state_mut().views[0].all_text = true;
+    h.state_mut().views[0].session.all_text = true;
     press(&mut h, Key::D);
     press(&mut h, Key::Escape);
     assert_eq!(h.state().pending_keys, None);
-    assert!(h.state().views[0].all_text, "the same press doesn't also clear Select All");
+    assert!(h.state().views[0].session.all_text, "the same press doesn't also clear Select All");
     assert_eq!(press(&mut h, Key::I), QuickTool::Select);
     press(&mut h, Key::Escape);
-    assert!(!h.state().views[0].all_text, "the next press does");
+    assert!(!h.state().views[0].session.all_text, "the next press does");
 }
 
 /// With a modifier a letter is another shortcut, and a held key repeats nothing.
