@@ -1988,6 +1988,15 @@ pub(crate) fn wizard_id() -> egui::Id {
     egui::Id::unique("overlay-wizard")
 }
 
+impl PdfCraftApp {
+    /// This fork (OV10): where the Overlay compare wizard's window was last drawn, if it was
+    /// (tests and automation).
+    pub fn overlay_wizard_rect(&self, ctx: &egui::Context) -> Option<egui::Rect> {
+        self.overlay.as_ref().filter(|w| w.open)?;
+        ctx.memory(|m| m.area_rect(wizard_id()))
+    }
+}
+
 /// The wizard's window is an egui window, which the framework's wheel split doesn't know about:
 /// without this, a wheel over it would also scroll or zoom the page under it. Once per context, a
 /// begin-pass callback (egui's callbacks run before the framework's plugin) takes the wheel events
@@ -2003,7 +2012,7 @@ pub(crate) fn guard_wheel(ctx: &egui::Context) {
         "overlay-wizard-wheel",
         std::sync::Arc::new(|ui: &mut egui::Ui| {
             let ctx = ui.ctx();
-            let wizard = egui::LayerId::new(egui::Order::Middle, wizard_id());
+            let wizard = egui::LayerId::new(egui::Order::Foreground, wizard_id());
             let over = ctx.input(|i| i.pointer.latest_pos()).is_some_and(|at| ctx.layer_id_at(at) == Some(wizard));
             if over {
                 ctx.input_mut(|i| i.raw.events.retain(|e| !matches!(e, egui::Event::MouseWheel { .. })));
@@ -2019,6 +2028,9 @@ fn window(app: &mut PdfCraftApp, w: &mut Wizard, ctx: &egui::Context) {
     let mut open = true;
     egui::Window::new(tx("Overlay compare"))
         .id(wizard_id())
+        // Above the dock's floating windows (the quick toolbar sits in the page's left margin,
+        // on the Middle layer since v0.23.2), which would otherwise take its clicks.
+        .order(egui::Order::Foreground)
         .open(&mut open)
         .collapsible(false)
         .resizable(true)

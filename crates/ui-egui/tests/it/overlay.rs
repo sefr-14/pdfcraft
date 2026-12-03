@@ -859,7 +859,13 @@ fn manual_nudge_survives_the_override() {
     choose_pair(&mut h, "Output page 1: Old p. 1 · New p. 1");
     // Shift X of the final nudge (its first number field), set to 1 mm.
     let (target_node, target_tree) = {
-        let field = h.query_all(egui_kittest::kittest::By::new().role(egui::accesskit::Role::SpinButton)).next().expect("Shift X field");
+        // The wizard's own: upstream's shell has number fields of its own (page, zoom). The
+        // nudge row may be scrolled below the wizard's visible part, so it is told by column.
+        let wizard = h.state().overlay_wizard_rect(&h.ctx).expect("the wizard is shown");
+        let field = h
+            .query_all(egui_kittest::kittest::By::new().role(egui::accesskit::Role::SpinButton))
+            .find(|n| wizard.x_range().contains(n.rect().center().x) && n.rect().top() > wizard.top())
+            .expect("Shift X field");
         field.accesskit_node().locate()
     };
     h.event(egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
