@@ -142,6 +142,9 @@ jobs:
           Copy-Item vendor\hayro-cmap\assets\LICENSE.txt "$lic\LICENSE-adobe-cmaps.txt"
           Copy-Item assets\app-icon\LICENSE.txt "$lic\LICENSE-app-icon.txt"
           Copy-Item licenses\epaint_default_fonts\*.txt "$lic\epaint_default_fonts"
+          # jpeg-encoder's licences and its IJG and SIMD notices (SYNC.18b, the owner's approval of IJG).
+          New-Item -ItemType Directory -Force -Path "$lic\jpeg-encoder-0.6.1" | Out-Null
+          Copy-Item licenses\jpeg-encoder-0.6.1\* "$lic\jpeg-encoder-0.6.1"
           Copy-Item assets\app-icon\pdfcraft-document-orange.ico $dir
           Compress-Archive -Path $dir -DestinationPath "dist\$env:PACKAGE.zip" -Force
           Get-Item "dist\$env:PACKAGE.zip" | Format-Table Name, Length
