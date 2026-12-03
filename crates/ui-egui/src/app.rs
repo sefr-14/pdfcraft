@@ -290,6 +290,7 @@ impl PdfCraftApp {
             layout_mode: ViewLayout::Tabs,
             tile_frame: Vec::new(),
             navigate_only: false,
+            tile_picked: None,
             last_frame_active: None,
             mode: Mode::AllTools,
             default_mode: Mode::AllTools,

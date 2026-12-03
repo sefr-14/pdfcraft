@@ -312,6 +312,9 @@ pub struct PdfCraftApp {
     pub(crate) tile_frame: Vec<usize>,
     /// An inactive tile is being drawn in Tile View: navigation only (OV7.3).
     pub(crate) navigate_only: bool,
+    /// This fork (OV7.3): the tile a press picked, kept for navigating only until that button comes
+    /// up, so the press (and its release) reach neither its tools nor its pages.
+    pub(crate) tile_picked: Option<usize>,
     /// The active document during the previous frame, so a deferred keyboard Save from that frame
     /// never saves a different document that became active before the next frame's `before_input`.
     pub(crate) last_frame_active: Option<DocId>,

@@ -188,9 +188,19 @@ fn the_second_click_keeps_a_distance_that_undo_delete_and_save_handle() {
     // Select it in the panel's list, then Delete.
     // The panel scrolls, and the list sits below the drawing scale (MEASURE.1): bring it into
     // view, letting the scroll animation finish.
-    h.get_by_label("Export measurements as CSV").scroll_to_me();
-    h.run_steps(6);
-    h.get_by_label(&format!("Page 1: {} ", m.reading.label)).click();
+    let row = format!("Page 1: {} ", m.reading.label);
+    // The panel scrolls with the wheel over it (the craft scroll view, not egui's).
+    let over = h.get_by_label("Snap to drawing").rect().center();
+    h.hover_at(over);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(10);
+    h.get_by_label(&row).click();
     h.run_steps(3);
     assert_eq!(h.state().quick_tool, QuickTool::Select);
     let away = at(&h, 0, 380.0, 280.0);

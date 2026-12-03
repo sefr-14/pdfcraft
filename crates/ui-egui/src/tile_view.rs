@@ -101,6 +101,10 @@ fn tiles(app: &mut PdfCraftApp, ui: &mut egui::Ui, row: Rect, tile_w: f32, clip:
     if reveal && let Some(r) = app.active.and_then(|i| rects.get(i)) {
         ui.scroll_to_rect(*r, Some(egui::Align::Center));
     }
+    // Until the pass after the release: the release itself is the picking press's too.
+    if !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+        app.tile_picked = None;
+    }
     activate(app, ui, &rects, clip);
     for (i, r) in rects.iter().enumerate() {
         if !r.intersects(clip) {
@@ -115,7 +119,7 @@ fn tiles(app: &mut PdfCraftApp, ui: &mut egui::Ui, row: Rect, tile_w: f32, clip:
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt(("tile", key)));
         child.set_clip_rect(body.intersect(clip));
         let views = app.views.len();
-        app.navigate_only = !active;
+        app.navigate_only = !active || app.tile_picked == Some(i);
         let body_rect = child.available_rect_before_wrap();
         let _ = crate::canvas::document_area_at(app, i, body_rect, &mut child);
         app.navigate_only = false;
@@ -135,10 +139,9 @@ fn tiles(app: &mut PdfCraftApp, ui: &mut egui::Ui, row: Rect, tile_w: f32, clip:
 }
 
 /// A press in a tile that isn't the active one makes it active (D1), before any tile is drawn,
-/// so only one tile is ever drawn with its tools in a frame. The press only picks the tile: its
-/// pages were navigation-only when the frame before was drawn, and egui decides what a press
-/// lands on from that frame, so nothing there is selected, drawn on or placed by it. The Hand
-/// tool's press pans at once all the same: its scroll area takes the drag, not the page.
+/// so only one tile is ever drawn with its tools in a frame. The press only picks the tile: the
+/// tile stays navigation-only until the button comes up (`tile_picked`), so nothing there is
+/// selected, drawn on or placed by the press or its release. Its Hand pans at once all the same.
 fn activate(app: &mut PdfCraftApp, ui: &egui::Ui, rects: &[Rect], clip: Rect) {
     let press = ui.input(|i| {
         i.events.iter().find_map(|e| match e {
@@ -158,6 +161,9 @@ fn activate(app: &mut PdfCraftApp, ui: &egui::Ui, rects: &[Rect], clip: Rect) {
     if let Some(i) = rects.iter().position(|r| r.contains(pos))
         && i < app.views.len()
     {
+        if app.active != Some(i) {
+            app.tile_picked = Some(i);
+        }
         app.active = Some(i);
     }
 }

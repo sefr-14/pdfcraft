@@ -1,3 +1,4 @@
+// Modified by the PdfCraft Overlay fork (sefr-14/pdfcraft); changes are recorded in its Git history.
 use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection};
 use craft::theme::{
     Variant,
@@ -194,7 +195,9 @@ fn tool_detail(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) 
         caption_row(ui, &format!("{} {m}. {}", tl!("Coming in milestone"), tl!("Items marked Ready work today.")), false);
     }
     if g.id == "measure" {
-        crate::measure_ui::panel(app, ui);
+        // This fork (MEASURE.UI.1): the Measure panel (snapping, drawing scale, saved
+        // measurements) is taller than a window, so it scrolls.
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| crate::measure_ui::panel(app, ui));
         return;
     }
     // Add a stamp: the palette.
