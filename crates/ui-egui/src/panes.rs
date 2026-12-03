@@ -219,9 +219,14 @@ impl PdfCraftApp {
             // The view the change came through: the active one, else the first (as the code that
             // made the change finds a document's tab).
             let acting = self.active.filter(|&a| self.views.get(a).is_some_and(|v| v.id == id)).unwrap_or(k);
+            // This fork (OV7.1): every view of it records the version it now shows.
+            let version = crate::content_version(doc);
             for (j, v) in self.views.iter_mut().enumerate() {
                 if j != acting && v.id == id {
                     v.follow_document(ctx, &doc.info);
+                }
+                if v.id == id {
+                    v.content_seen = Some(version);
                 }
             }
         }

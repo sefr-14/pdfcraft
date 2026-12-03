@@ -66,7 +66,7 @@ impl PdfCraftApp {
             }
         }
         let dirty = self.dirty_documents();
-        self.begin_close(ctx, CloseScope::Close, dirty);
+        self.begin_close_whole(ctx, CloseScope::Close, dirty, true);
     }
 
     /// File ▸ Revert on the active document: asks, and reverts it unless the user cancels.
@@ -162,7 +162,14 @@ impl PdfCraftApp {
     /// Starts the unsaved-changes question for `docs` under `scope`. A newer operation replaces
     /// one still asking; a quit it replaces is called off.
     pub(crate) fn begin_close(&mut self, ctx: &egui::Context, scope: CloseScope, docs: Vec<DocId>) {
+        self.begin_close_whole(ctx, scope, docs, scope == CloseScope::Quit);
+    }
+
+    /// [`Self::begin_close`]; with `whole` (this fork, OV7.1: Quit and Close All) an answered
+    /// document closes in every tab of it, not only the tab that asked.
+    fn begin_close_whole(&mut self, ctx: &egui::Context, scope: CloseScope, docs: Vec<DocId>, whole: bool) {
         let Some(first) = docs.first().copied() else { return };
+        self.close_whole_documents = whole;
         if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
             self.session_keeper.quit_cancelled();
         }
@@ -346,7 +353,7 @@ impl PdfCraftApp {
                 }
                 return;
             }
-            self.close_tab(i);
+            self.close_for_guard(doc, i);
         }
         if !current {
             return;
@@ -367,8 +374,19 @@ impl PdfCraftApp {
         if self.hold_close_for_ocr_review(index) {
             return true;
         }
-        self.close_tab(index);
+        self.close_for_guard(doc, index);
         false
+    }
+
+    /// Closes tab `index` of `doc` for the close guard; for Quit and Close All every other tab
+    /// of the document too (this fork, OV7.1: one answer for the document, not one per tab).
+    fn close_for_guard(&mut self, doc: DocId, index: usize) {
+        self.close_tab(index);
+        if self.close_whole_documents {
+            while let Some(i) = self.views.iter().position(|v| v.id == doc) {
+                self.close_tab(i);
+            }
+        }
     }
 
     /// The guard is done. A finished quit closes the window, which asks `close_requested` again

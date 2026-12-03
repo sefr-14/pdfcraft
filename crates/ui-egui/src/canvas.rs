@@ -792,6 +792,25 @@ impl DocView {
         v
     }
 
+    /// This fork (OV7.1, Duplicate Tab): a second tab of this document that starts where this one
+    /// is, with its history, the page grid when that is shown, and the file-changed notice, then
+    /// navigates on its own.
+    pub(crate) fn duplicate(&self, info: &DocInfo) -> Self {
+        let mut v = self.twin(info);
+        // Where this one is scrolled, not the top of its page as a split view's second pane starts.
+        v.view = self.view.clone();
+        v.disk_changed = self.disk_changed;
+        v.snapshot = self.snapshot.clone();
+        v.back = self.back.clone();
+        v.forward = self.forward.clone();
+        v.organize = self.organize;
+        v.thumbnail_zoom = self.thumbnail_zoom;
+        if v.organize {
+            v.grid_reveal = Some(self.view.current);
+        }
+        v
+    }
+
     /// Where the page view is scrolled, as last drawn (this fork: tests that tell a Find step that
     /// left the view alone, OV12, from one that moved it).
     pub fn scroll_offset(&self) -> Vec2 {
@@ -1799,6 +1818,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // No dialog, close prompt or palette over the page: only then does page input count.
     let unobstructed = !app.modal_open() && !app.palette_open;
     if app.views[index].organize {
+        // This fork (OV7.1): the tab's page area, recorded for the grid too (Duplicate Tab's tests
+        // and the control channel read where a tab shows).
+        app.views[index].viewport = rect.intersect(ui.available_rect_before_wrap());
         let invert_middle = app.navigation_options().invert_middle;
         organize_grid(&mut app.views[index], doc, &mut organize::GridCx { ui, session: &app.session, zoom: &mut app.organize_zoom, invert_middle });
         return None;

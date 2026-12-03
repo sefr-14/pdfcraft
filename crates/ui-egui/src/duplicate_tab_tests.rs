@@ -401,7 +401,9 @@ fn reloading_the_file_keeps_each_tab_in_its_place() {
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
     file.write_all(&first).unwrap();
     drop(file);
-    app.open_path(path.to_str().unwrap());
+    // Opened from its path as a file the app watches (upstream reads a path on a worker; the
+    // bytes here are what it reads).
+    app.open_bytes(&egui::Context::default(), "plan.pdf", Some(path.to_string_lossy().into_owned()), first.as_ref().clone()).unwrap();
     assert_eq!(app.views.len(), 1);
     let id = app.views[0].id;
     app.duplicate_view(0);
@@ -432,7 +434,7 @@ fn the_tab_menu_duplicates_a_tab() {
     let mut h = harness_with(3);
     h.get_by_role_and_label(egui::accesskit::Role::Tab, "plan.pdf").click_secondary();
     h.run_steps(2);
-    h.get_by_label("Duplicate Tab").click();
+    h.get_by_label("Duplicate tab").click();
     h.run_steps(4);
     assert_eq!(h.state().views.len(), 2);
     assert_eq!(h.state().active, Some(1));

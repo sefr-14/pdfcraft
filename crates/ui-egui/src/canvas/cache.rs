@@ -44,6 +44,13 @@ impl DocView {
         self.session.placed.iter().any(|p| p.page == current && matches!(p.picture, TextureState::Ready(_)))
     }
 
+    /// The generation of the current page's picture: it changes when the picture shown goes out of
+    /// date (this fork's tests: Thin lines).
+    #[cfg(test)]
+    pub(crate) fn current_picture_generation(&self) -> (u64, u64) {
+        self.revisions.of(self.view.current)
+    }
+
     /// A zoom of its own (no fit), as the zoom field sets it (this fork's tests).
     #[cfg(test)]
     pub(crate) fn set_zoom(&mut self, zoom: f32) {

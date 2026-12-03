@@ -294,7 +294,7 @@ impl PdfCraftApp {
         let taken: Vec<u16> = self.views.iter().filter(|v| v.id == id).map(|v| v.instance).collect();
         let Some(instance) = (2..=u16::MAX).find(|n| !taken.contains(n)) else { return };
         let version = crate::content_version(doc);
-        let mut twin = view.twin(&doc.info);
+        let mut twin = view.duplicate(&doc.info);
         twin.instance = instance;
         // This fork (SYNC.16m, SYNC.17): its comment selection starts in this version of the document,
         // and the source is up to date (it refreshes itself), as is the copy.

@@ -420,6 +420,7 @@ impl PdfCraftApp {
             host_dirty: None,
             os_events: None,
             close_guard: None,
+            close_whole_documents: false,
             close_guard_dialog: None,
             props_session: None,
             summary_sort: Default::default(),

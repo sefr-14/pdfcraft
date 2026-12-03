@@ -50,13 +50,15 @@ fn thin_lines_reach_every_view_of_every_document_and_change_no_file() {
     assert!(!h.state().thin_lines, "off on first start");
     assert!(all_sharp(&mut h), "every tile renders");
 
+    let before: Vec<_> = h.state().views.iter().map(|v| v.current_picture_generation()).collect();
     assert!(h.state_mut().execute(&egui::Context::default(), "view.thin_lines"));
     let app = h.state();
     assert!(app.thin_lines);
-    for v in &app.views {
+    for (v, before) in app.views.iter().zip(before) {
         assert_eq!(app.session.thin_lines(v.id), Some(true));
-        // Both tabs of plan.pdf drop their rasters, not just the first one.
-        assert!(!v.current_page_sharp(), "a view kept its old page image");
+        // Both tabs of plan.pdf drop their rasters, not just the first one: the picture each
+        // shows is out of date (it stays only as the stand-in until the new one lands).
+        assert_ne!(v.current_picture_generation(), before, "a view kept its old page image");
         assert!(!app.session.get(v.id).unwrap().dirty, "a view setting doesn't modify the document");
     }
     assert!(all_sharp(&mut h), "every tile renders again, thin");
@@ -102,7 +104,7 @@ fn the_page_display_checkbox_toggles_thin_lines() {
     // The rail's Page display menu: View ▸ Page display draws the same section
     // (`chrome::page_display_menu`), so this covers both.
     for on in [true, false] {
-        h.get_by_label_contains("Page display:").click();
+        h.get_by_label("Page display").click();
         h.run_steps(3);
         h.get_by_label("Thin lines").click();
         h.run_steps(4);
