@@ -92,14 +92,24 @@ fn another_key_cancels_a_pair_and_counts_alone() {
 #[test]
 fn escape_drops_a_pair_and_nothing_else() {
     let mut h = harness(1);
-    h.state_mut().views[0].session.all_text = true;
+    // A find bar open, its field letting go of the keyboard: the next Escape step after the pair.
+    h.state_mut().views[0].open_find();
+    h.run_steps(2);
+    // A click on the page takes the keyboard from the find field, as the reader's would.
+    let page = h.state().views[0].viewport_rect().center();
+    h.hover_at(page);
+    h.run_steps(1);
+    h.drag_at(page);
+    h.run_steps(1);
+    h.drop_at(page);
+    h.run_steps(2);
     press(&mut h, Key::D);
     press(&mut h, Key::Escape);
     assert_eq!(h.state().pending_keys, None);
-    assert!(h.state().views[0].session.all_text, "the same press doesn't also clear Select All");
+    assert!(h.state().views[0].find.is_some(), "the same press doesn't also close the find bar");
     assert_eq!(press(&mut h, Key::I), QuickTool::Select);
     press(&mut h, Key::Escape);
-    assert!(!h.state().views[0].session.all_text, "the next press does");
+    assert!(h.state().views[0].find.is_none(), "the next press does");
 }
 
 /// With a modifier a letter is another shortcut, and a held key repeats nothing.
@@ -120,10 +130,16 @@ fn modified_and_repeated_keys_pick_no_tool() {
     h.run_steps(1);
     assert_eq!(h.state().quick_tool, QuickTool::Select);
     // Auto-repeat: only the first press of a held H counts.
-    let repeat = Event::Key { key: Key::H, physical_key: None, pressed: true, repeat: true, modifiers: Modifiers::NONE };
-    h.event(repeat);
+    let key = |pressed, repeat| Event::Key { key: Key::H, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE };
+    h.event(key(true, false));
+    h.run_steps(1);
+    assert_eq!(h.state().quick_tool, QuickTool::Comment(CommentTool::Highlight), "the first press counts");
+    h.state_mut().quick_tool = QuickTool::Select;
+    h.event(key(true, true));
     h.run_steps(1);
     assert_eq!(h.state().quick_tool, QuickTool::Select, "a repeat is not a press");
+    h.event(key(false, false));
+    h.run_steps(1);
 }
 
 /// Typing in the find bar keeps every letter for the text.

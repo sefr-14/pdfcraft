@@ -66,23 +66,27 @@ fn a_pass_with_texture_changes_is_let_go_cleanly() {
 }
 
 /// One Escape press takes one step back, also when `logic` runs again with that pass's input
-/// still in place (a hidden window): Select All goes, the find bar stays.
+/// still in place (a hidden window): a half-typed tool-key pair goes, the find bar stays.
 #[test]
 fn one_escape_takes_one_step_across_logic_passes() {
     let mut h = harness();
     h.state_mut().views[0].open_find();
     h.run_steps(2);
     // The find field lets go of the keyboard, as a click on the page makes it.
-    h.ctx.memory_mut(|m| {
-        if let Some(id) = m.focused() {
-            m.surrender_focus(id)
-        }
-    });
-    h.state_mut().views[0].session.all_text = true;
+    // A click on the page takes the keyboard from the find field, as the reader's would.
+    let page = h.state().views[0].viewport_rect().center();
+    h.hover_at(page);
+    h.run_steps(1);
+    h.drag_at(page);
+    h.run_steps(1);
+    h.drop_at(page);
     h.run_steps(2);
+    h.key_press(egui::Key::D);
+    h.run_steps(1);
+    assert!(h.state().pending_keys.is_some());
     let key = |pressed| egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
     frame_with(&mut h, vec![key(true), key(false)]);
-    assert!(!h.state().views[0].session.all_text, "the press clears Select All");
+    assert!(h.state().pending_keys.is_none(), "the press drops the pair");
     assert!(h.state().views[0].find.is_some());
     hidden_logic(&mut h, 3);
     assert!(h.state().views[0].find.is_some(), "the same press doesn't also close the find bar");

@@ -122,6 +122,20 @@ impl PdfCraftApp {
                 })
                 .collect()
         });
+        // A key something else took first this pass (the canvas's arrows, a command's chord)
+        // still cancels a waiting pair: it is in the pass's raw input, not in its events.
+        let taken_elsewhere = ctx.input(|input| {
+            // The tool keys' own letters are left out: this pass (or an earlier `logic` pass over
+            // the same input) took them itself.
+            let own = |key: &Key, modifiers: &egui::Modifiers| modifiers.is_none() && KEYS.iter().any(|(k, _)| k.contains(key));
+            input.raw.events.iter().any(|e| match e {
+                Event::Key { key, pressed: true, repeat: false, modifiers, .. } => !own(key, modifiers) && !input.events.contains(e),
+                _ => false,
+            })
+        });
+        if taken_elsewhere {
+            self.pending_keys = None;
+        }
         for (key, plain) in presses {
             let pending = self.pending_keys.take();
             if !plain {

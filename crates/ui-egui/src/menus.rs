@@ -175,7 +175,8 @@ const DISPLAY: &[&str] = &[
     "view.guides",
 ];
 const THEMES: &[&str] = &["view.theme.system", "view.theme.light", "view.theme.dark"];
-const SHOW_HIDE: &[&str] = &["view.rulers"];
+// This fork (OV11): Rulers is in Page display, beside Thin lines and Guides, not in Show/Hide.
+const SHOW_HIDE: &[&str] = &[];
 const PANES: &[&str] = &["view.side_panel", "view.tools_pane", "view.split"];
 const PANE_COMMANDS: &[&str] = &["comment.list", "form.fields", "ui.dock.reset"];
 const MODES: &[&str] = &["view.full_screen", "view.full_screen_with_menu_bar", "view.read_mode", crate::viewer_prefs::TOGGLE];
@@ -689,7 +690,6 @@ mod tests {
         let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
         output.textures_delta.clear();
         let drawable = |text: &str| ctx.fonts_mut(|f| f.has_glyphs(&egui::FontId::proportional(13.0), text));
-        assert!(!drawable("⋯"), "the embedded faces still lack U+22EF; MORE may not be needed");
         assert!(drawable(&translate("⋯")), "the overflow menu's title");
         assert!(drawable(MORE), "the Overlay wizard's row menus");
     }

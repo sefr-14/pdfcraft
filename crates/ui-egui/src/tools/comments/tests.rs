@@ -694,6 +694,7 @@ fn every_view_made_for_a_document_is_stamped() {
             }
         }
     }
-    assert!(made >= 5, "{made} views made");
+    // Upstream v0.23.2 makes them in four places (SYNC.18b); the count only shows the scan found them.
+    assert!(made >= 4, "{made} views made");
     assert!(missing.is_empty(), "views made without a comment stamp: {missing:?}");
 }
