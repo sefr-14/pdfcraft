@@ -41,9 +41,9 @@ fn one_page() -> Vec<u8> {
     out
 }
 
-/// Click the Home card labelled `label` (the 190-point-wide one, not an All tools row).
+/// Click the Home card labelled `label` (a card, not an All tools row: see [`is_card`]).
 fn click_card(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
-    h.query_all_by_label(label).find(|n| (n.rect().width() - 190.0).abs() < 1.0).unwrap_or_else(|| panic!("{label} card")).click();
+    h.query_all_by_label(label).find(|n| is_card(n.rect())).unwrap_or_else(|| panic!("{label} card")).click();
     h.run_steps(3);
 }
 
@@ -54,12 +54,19 @@ fn assert_empty_combine(h: &Harness<'static, PdfCraftApp>) {
     assert!(app.combine_showing(), "the Combine tab shows");
     assert!(app.combine_draft.is_empty(), "with an empty list");
     assert_ne!(app.left, LeftPanel::Tool("combine"), "not the Combine tool pane");
-    h.get_by_label("Add the files to combine");
+    // Upstream's empty-state notice names itself with its text and more.
+    assert!(h.query_all_by_label_contains("Add the files to combine").next().is_some(), "the empty list's notice");
 }
 
-/// The Home cards labelled `label` (190 × 104 points), told apart from the All tools list by size.
+/// Upstream's Home cards (184 × 100 points since v0.23.2, items of the Recommended tools list)
+/// are far taller than an All tools row (30 points): told apart by height.
+fn is_card(r: egui::Rect) -> bool {
+    r.height() > 80.0 && r.width() > 150.0
+}
+
+/// The Home cards labelled `label`.
 fn cards(h: &Harness<'static, PdfCraftApp>, label: &str) -> usize {
-    h.query_all_by_label(label).filter(|n| (n.rect().width() - 190.0).abs() < 1.0 && (n.rect().height() - 104.0).abs() < 1.0).count()
+    h.query_all_by_label(label).filter(|n| is_card(n.rect())).count()
 }
 
 #[test]
@@ -77,7 +84,7 @@ fn home_recommends_combine_and_compare_instead_of_comments_and_forms() {
 #[test]
 fn the_compare_card_opens_compare_files_with_overlay() {
     let mut h = harness("en");
-    let card = h.query_all_by_label("Compare files").find(|n| (n.rect().width() - 190.0).abs() < 1.0).expect("Compare files card");
+    let card = h.query_all_by_label("Compare files").find(|n| is_card(n.rect())).expect("Compare files card");
     card.click();
     h.run_steps(3);
     assert_eq!(h.state().left, LeftPanel::Tool("compare"));
@@ -149,10 +156,7 @@ fn other_ways_to_combine_and_other_cards_are_unchanged() {
     let mut h = harness("en");
     h.state_mut().left = LeftPanel::AllTools;
     h.run_steps(3);
-    h.query_all_by_label("Combine files")
-        .find(|n| (n.rect().width() - 190.0).abs() >= 1.0 && n.rect().top() > 40.0)
-        .expect("the All tools row")
-        .click();
+    h.query_all_by_label("Combine files").find(|n| !is_card(n.rect()) && n.rect().top() > 40.0).expect("the All tools row").click();
     h.run_steps(3);
     assert_eq!(h.state().left, LeftPanel::Tool("combine"));
     assert!(!h.state().combine_showing());

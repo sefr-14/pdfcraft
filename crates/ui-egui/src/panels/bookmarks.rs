@@ -403,6 +403,24 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let rows = Rows(rows);
 
     let list_id = list_id(id);
+    // This fork (BOOKMARK.DND.1): a drag belongs to the outline it began on. The version is kept
+    // from its first pass; a change underneath (another tab, Undo, a script) ends the drag with
+    // nothing moved, and a drop is stamped with the version it began in, so the engine refuses it
+    // all the same if it comes.
+    let drag_key = list_id.with("drag-began");
+    let began: Option<(u64, usize)> = ui.data(|d| d.get_temp(drag_key));
+    if dragging(ui.ctx(), id) {
+        match began {
+            None => {
+                ui.data_mut(|d| d.insert_temp(drag_key, stamp));
+            }
+            Some(began) if began != stamp => {
+                craft::ui::runtime::drag::cancel(ui.ctx(), craft::behavior::CancelReason::HostChanged);
+            }
+            Some(_) => {}
+        }
+    }
+    let drag_stamp = began.unwrap_or(stamp);
     // This fork (BOOKMARK.1, BOOKMARK.DND.1): the view keeps a selection of several bookmarks,
     // which the context menu's Indent and Outdent act on and a drag moves together.
     let before = view.bookmarks.selection().clone();
@@ -447,6 +465,9 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let mut target: Option<Vec<usize>> = ui.data(|d| d.get_temp::<Option<Vec<usize>>>(menu_id)).flatten();
     for event in out.events {
         match event {
+            // This fork (BOOKMARK.1): Ctrl+Click (⌘ on macOS) and Shift+Click only select; a plain
+            // click (or Enter) goes to the bookmark.
+            CollectionEvent::Activate(_) if ui.input(|i| i.modifiers.command || i.modifiers.shift) => {}
             CollectionEvent::Activate(path) => {
                 if let Some(item) = item_at(outline, &path) {
                     result.nav = match (item.page, &item.action) {
@@ -474,7 +495,7 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
             // This fork (BOOKMARK.DND.1): a drop moves the dragged bookmarks as they are.
             CollectionEvent::Reorder(EditEvent::Commit { after: moved, .. } | EditEvent::Set { after: moved, .. }) if editable && !searching => {
                 if let Some((parent, index)) = drop_place(&rows.0, &moved) {
-                    result.bookmark = Some(BmAction::MoveTo { paths: moved.keys, parent, index, stamp });
+                    result.bookmark = Some(BmAction::MoveTo { paths: moved.keys, parent, index, stamp: drag_stamp });
                 }
             }
             CollectionEvent::ContextMenu(request) if editable => {
@@ -488,6 +509,10 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         }
     }
 
+    // The drag's version goes with the drag (its drop, if any, came this pass).
+    if !dragging(ui.ctx(), id) {
+        ui.data_mut(|d| d.remove::<(u64, usize)>(drag_key));
+    }
     let group = view.bookmarks.paths();
     if let Some(path) = target.clone() {
         let menu = Menu::context(tl!("Bookmark"), &out.response).show(ui, |ui, _| {

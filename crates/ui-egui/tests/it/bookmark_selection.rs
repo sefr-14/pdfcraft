@@ -35,6 +35,10 @@ fn harness(bookmarks: &[(&[usize], &str, usize)]) -> Harness<'static, PdfCraftAp
             Edit::AddBookmark { parent: parent.to_vec(), index: usize::MAX, title: (*title).into(), page: *page, left: None, top: None },
         );
     }
+    h.run_steps(2);
+    // Upstream's panel opens groups as the file says (a positive /Count), and bookmarks added
+    // here leave theirs closed: every row starts shown, as in the fork's panel before SYNC.18b.
+    crate::support::fire_menu(&mut h, "bookmark.expand_all");
     h.run_steps(4);
     h
 }
@@ -98,7 +102,7 @@ fn folding_a_branch_drops_the_rows_it_hides_and_escape_clears() {
     let mut h = harness(NESTED);
     click(&mut h, "a1", Modifiers::NONE);
     click(&mut h, "B", Modifiers::COMMAND);
-    h.get_by_label("Bookmark options").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Panel Menu").click();
     h.run_steps(2);
     h.get_by_label("Collapse all bookmarks").click();
     h.run_steps(3);

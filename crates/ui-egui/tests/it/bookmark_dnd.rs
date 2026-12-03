@@ -35,6 +35,10 @@ fn harness(bookmarks: &[(&[usize], &str, usize)]) -> Harness<'static, PdfCraftAp
             Edit::AddBookmark { parent: parent.to_vec(), index: usize::MAX, title: (*title).into(), page: *page, left: None, top: None },
         );
     }
+    h.run_steps(2);
+    // Upstream's panel opens groups as the file says (a positive /Count), and bookmarks added
+    // here leave theirs closed: every row starts shown, as in the fork's panel before SYNC.18b.
+    crate::support::fire_menu(&mut h, "bookmark.expand_all");
     h.run_steps(4);
     h
 }
@@ -185,7 +189,7 @@ fn after_an_open_parent_is_after_its_whole_subtree_at_its_level() {
     drag(&mut h, "C", "A", On::After);
     assert_eq!(outline(&h), "A[a1,a2],C,B", "after A, not among its children");
     // The same with A closed.
-    h.get_by_label("Bookmark options").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Panel Menu").click();
     h.run_steps(2);
     h.get_by_label("Collapse all bookmarks").click();
     h.run_steps(3);
@@ -193,7 +197,7 @@ fn after_an_open_parent_is_after_its_whole_subtree_at_its_level() {
     drag(&mut h, "B", "A", On::After);
     assert_eq!(outline(&h), "A[a1,a2],B,C");
     // And before an open parent's first child is under the parent.
-    h.get_by_label("Bookmark options").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Panel Menu").click();
     h.run_steps(2);
     h.get_by_label("Expand all bookmarks").click();
     h.run_steps(3);
@@ -294,7 +298,7 @@ fn nothing_is_dragged_while_a_search_filters_the_list() {
 #[test]
 fn resting_on_a_closed_bookmark_opens_it_without_touching_the_document() {
     let mut h = harness(NESTED);
-    h.get_by_label("Bookmark options").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Panel Menu").click();
     h.run_steps(2);
     h.get_by_label("Collapse all bookmarks").click();
     h.run_steps(3);
