@@ -136,6 +136,9 @@ pub struct MeasureView {
     hover: Option<(usize, Point, Option<SnapKind>)>,
     /// SYNC.18b: a double press began the gesture: its release finishes a perimeter or area.
     double: bool,
+    /// SYNC.18b: the Overlay wizard is under the pointer this pass: Escape there is the wizard's,
+    /// not the points' (the tool host gives the tool its keys before the app's Escape step).
+    pub(crate) covered: bool,
     /// SYNC.18b: what wakes the window when a page's lines are read.
     wake: Option<Wake>,
 }
@@ -181,6 +184,7 @@ impl Default for MeasureView {
             pointer: None,
             snap_at: None,
             hover: None,
+            covered: false,
             hovered: false,
             double: false,
             wake: None,
@@ -754,7 +758,7 @@ impl CanvasTool for MeasureTool<'_> {
             }
             // Escape takes one step back per press (`PdfCraftApp::escape_step`, this fork OV11):
             // the points in progress first.
-            ToolKey::Cancel if !self.view.points.is_empty() => {
+            ToolKey::Cancel if !self.view.points.is_empty() && !self.view.covered => {
                 self.view.cancel();
                 self.hover = None;
                 self.view.hover = None;
@@ -1415,7 +1419,7 @@ fn drawing_side(ui: &mut egui::Ui, state: &mut MeasureView, units: crate::units:
     let unit_entries: Vec<Entry<UnitKind>> = PageUnit::ALL.iter().map(|&u| Entry::new(unit_kind(u), u.label())).collect();
     let mut drawing = Some(state.drawing_points);
     let mut picked_unit = unit_kind(page_unit);
-    Field::new(tl!("Drawing distance")).id_salt("measure-page-length").show(ui, |ui, _| {
+    Field::new(tl!("Drawing distance")).layout(craft::ui::contract::FieldLayout::Above).id_salt("measure-page-length").show(ui, |ui, _| {
         UnitSelect::new(tl!("Drawing distance"), Bind::bound(&mut drawing), Bind::bound(&mut picked_unit), &unit_entries)
             .range(0.000001..=1e9)
             .show(ui);
@@ -1434,7 +1438,7 @@ fn drawing_side(ui: &mut egui::Ui, state: &mut MeasureView, units: crate::units:
 /// `picked` (`Some(None)` for Custom).
 fn actual_side(ui: &mut egui::Ui, state: &mut MeasureView, focus: bool, picked: &mut Option<Option<LengthUnit>>) {
     let choice = unit_choice(state);
-    Field::new(tl!("Actual distance")).id_salt("measure-real").show(ui, |ui, _| {
+    Field::new(tl!("Actual distance")).layout(craft::ui::contract::FieldLayout::Above).id_salt("measure-real").show(ui, |ui, _| {
         let known = if state.feet_inches {
             let before = state.known_text.clone();
             let out = TextField::new(tl!("Actual distance"), Bind::bound(&mut state.known_text)).placeholder("12'-5 3/8\"").limit(32).show(ui);
@@ -1453,11 +1457,8 @@ fn actual_side(ui: &mut egui::Ui, state: &mut MeasureView, focus: bool, picked: 
         if focus {
             known.request_focus();
         }
-        // Escape in the field cancels a calibration waiting for its known distance (OV11): the
-        // field lets go of the key, so the page's Escape never sees it.
-        if state.calibrating() && known.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            state.cancel_calibration();
-        }
+        // Escape in the field cancels a calibration waiting for its known distance (OV11):
+        // `PdfCraftApp::escape_step` does it, knowing the field by this id.
         state.known_field = Some(known.id);
     });
     let mut entries: Vec<Entry<Option<LengthUnit>>> = LengthUnit::ALL.into_iter().map(|u| Entry::new(Some(u), unit_name(Some(u)))).collect();

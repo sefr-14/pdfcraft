@@ -25,6 +25,24 @@ impl PdfCraftApp {
         if wizard || self.combine_tab.preview.is_some() {
             return true;
         }
+        // A field that had the keyboard let go of it: that is this press's step. In the known
+        // distance of a calibration, it also cancels the calibration waiting for it.
+        if let Some(field) = self.field_had_keyboard {
+            if let Some(view) = self.active.and_then(|i| self.views.get_mut(i))
+                && view.session.measure.known_field == Some(field)
+            {
+                view.session.measure.cancel_calibration();
+            }
+            // The field lets go of the keyboard (a craft field keeps it when it passes Escape on).
+            // The field's focus may sit on its text part, a widget of its own: both let go.
+            ctx.memory_mut(|mem| {
+                if let Some(focused) = mem.focused() {
+                    mem.surrender_focus(focused);
+                }
+                mem.surrender_focus(field);
+            });
+            return true;
+        }
         // A tool-key pair half typed (D, R) is dropped, and that is all this press does (KEY.1).
         if self.pending_keys.take().is_some() {
             return true;

@@ -291,6 +291,7 @@ impl PdfCraftApp {
             tile_frame: Vec::new(),
             navigate_only: false,
             tile_picked: None,
+            field_had_keyboard: None,
             last_frame_active: None,
             mode: Mode::AllTools,
             default_mode: Mode::AllTools,
@@ -965,7 +966,16 @@ impl PdfCraftApp {
         // (`side_panels::document_view`).
         // This fork (KEY.1): an Escape while a tool-key pair waits drops the pair and does nothing else.
         // It is taken before the shell, whose find bar would otherwise close on it.
+        // A text field (not the page canvas, which also holds the keyboard) has focus.
+        self.field_had_keyboard = craft::ui::runtime::focus::focused_rec(&ctx)
+            .filter(|rec| craft::ui::runtime::focus::takes_letters(&rec.stop.keys))
+            .map(|rec| rec.stop.id);
         self.escape_pending_keys(&ctx);
+        // This fork (OV10, OV11): the measure tool leaves Escape alone under the Overlay wizard.
+        let covered = ctx.pointer_hover_pos().and_then(|p| ctx.layer_id_at(p)).is_some_and(|l| l.id == crate::overlay_ui::wizard_id());
+        for view in &mut self.views {
+            view.session.measure.covered = covered;
+        }
         chrome::shell(self, ui);
         // The keys the app reads itself, once the shell's pass has fired the commands and the tool host has taken
         // its tools' keys; leaving full screen is followed in this same pass.

@@ -487,6 +487,29 @@ fn type_feet(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
     assert_eq!(h.state().views[0].session.measure.known_text, text);
 }
 
+/// Scrolls the Measure panel with the wheel until the node labelled `label` is inside the window
+/// (the panel is taller than the window; craft's scroll view doesn't follow `scroll_to_me`).
+fn reveal(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+    for _ in 0..40 {
+        let window = h.ctx.content_rect();
+        let rect = h.get_by_label(label).rect();
+        if window.contains_rect(rect) {
+            return;
+        }
+        let dy = if rect.max.y > window.max.y { -150.0 } else { 150.0 };
+        h.hover_at(egui::pos2(150.0, window.center().y));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, dy),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(4);
+    }
+    panic!("{label:?} never scrolled into the window");
+}
+
 fn pick_unit(h: &mut Harness<'static, PdfCraftApp>, from: &str, to: &str) {
     // Nothing read in the background changes the panel between finding the list and clicking it.
     for _ in 0..500 {
@@ -526,6 +549,7 @@ fn calibrating_in_feet_and_inches_from_the_panel() {
     type_feet(&mut h, "100'-0\"");
     assert!((h.state().views[0].session.measure.real_distance - 100.0).abs() < 1e-12);
     let read = h.state().views[0].session.measure.lines_read;
+    reveal(&mut h, "Apply scale");
     h.get_by_label("Apply scale").click();
     h.run_steps(3);
     let scale = h.state().session.get(id).unwrap().measurement_scale(0, [100.0, 100.0]).unwrap();
@@ -550,6 +574,7 @@ fn calibrating_in_feet_and_inches_from_the_panel() {
     type_feet(&mut h, "twelve feet");
     assert!(says(&h, "Type a length such as"));
     let edits = h.state().session.get(id).unwrap().edit_generation();
+    reveal(&mut h, "Apply scale");
     h.get_by_label("Apply scale").click();
     h.run_steps(3);
     assert_eq!(h.state().session.get(id).unwrap().edit_generation(), edits, "no scale from the last length that could be read");
@@ -705,14 +730,15 @@ fn escape_in_a_measure_panel_field_only_leaves_the_field() {
     tool(&mut h, Tool::Perimeter);
     click_at(&mut h, 0, 100.0, 100.0);
     click_at(&mut h, 0, 300.0, 200.0);
-    let label = egui::Id::unique("measure-label");
-    h.ctx.memory_mut(|mem| mem.request_focus(label));
+    // The panel's Label field takes the keyboard, as a click on it gives it.
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Label").click();
     h.run_steps(2);
-    assert_eq!(h.ctx.memory(|mem| mem.focused()), Some(label));
+    assert!(h.ctx.egui_wants_keyboard_input(), "the Label field has the keyboard");
     escape(&mut h);
     assert_eq!(h.state().views[0].session.measure.points.len(), 2, "the perimeter in progress stays");
     assert_eq!(h.state().quick_tool, QuickTool::Measure(Tool::Perimeter));
-    assert_eq!(h.ctx.memory(|mem| mem.focused()), None, "the field let go of the keyboard");
+    let field_focused = craft::ui::runtime::focus::focused_rec(&h.ctx).is_some_and(|rec| craft::ui::runtime::focus::takes_letters(&rec.stop.keys));
+    assert!(!field_focused, "the field let go of the keyboard");
     escape(&mut h);
     assert!(h.state().views[0].session.measure.points.is_empty(), "the next press cancels it");
     untouched(&h, id);
@@ -849,9 +875,10 @@ fn escape_closes_an_open_menu_before_the_points() {
     click_at(&mut h, 0, 100.0, 100.0);
     h.get_by_label("Page display").click();
     h.run_steps(3);
-    assert!(egui::Popup::is_any_open(&h.ctx), "the rail's Page display menu is open");
+    // The craft menu is not an egui popup: its rows show it open.
+    assert!(h.query_by_label("Thin lines").is_some(), "the rail's Page display menu is open");
     escape(&mut h);
-    assert!(!egui::Popup::is_any_open(&h.ctx), "the menu closed");
+    assert!(h.query_by_label("Thin lines").is_none(), "the menu closed");
     assert_eq!(h.state().views[0].session.measure.points.len(), 1, "and the points stay");
     escape(&mut h);
     assert!(h.state().views[0].session.measure.points.is_empty(), "the next press cancels them");
@@ -888,6 +915,7 @@ fn a_centimetre_ratio_calibrated_in_feet_and_inches_escape_then_apply() {
     click_at(&mut h, 0, 100.0, 100.0);
     click_at(&mut h, 0, 300.0, 100.0);
     type_feet(&mut h, "50'-0\"");
+    reveal(&mut h, "Apply scale");
     h.get_by_label("Apply scale").click();
     h.run_steps(3);
     let scale = h.state().session.get(id).unwrap().measurement_scale(0, [100.0, 100.0]).unwrap();
@@ -1059,7 +1087,9 @@ fn apply_scale_look(h: &Harness<'static, PdfCraftApp>) -> (egui::Rect, bool, boo
     use egui_kittest::kittest::NodeT;
     let node = h.get_by_label("Apply scale");
     let (rect, enabled) = (node.rect(), !node.accesskit_node().is_disabled());
-    let accent = crate::theme::Tokens::get(&h.ctx).accent;
+    // The craft theme's accent, which primary buttons are filled with.
+    let [r, g, b, a] = craft::ui::runtime::env::Env::of_root(&h.ctx).tokens.color.accent.solid.0;
+    let accent = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
     let (mut filled, mut white) = (false, false);
     fn walk(shape: &egui::Shape, rect: egui::Rect, accent: egui::Color32, filled: &mut bool, white: &mut bool) {
         match shape {
@@ -1112,6 +1142,7 @@ fn apply_scale_is_the_primary_action_and_keeps_its_size_and_disabled_look() {
     assert!(!filled && !white, "disabled, it keeps the neutral look it had");
     assert_eq!(on.size(), off.size(), "the same size enabled and disabled (the disabled one is drawn as before)");
     let edits = h.state().session.get(id).unwrap().edit_generation();
+    reveal(&mut h, "Apply scale");
     h.get_by_label("Apply scale").click();
     h.run_steps(3);
     assert_eq!(h.state().session.get(id).unwrap().edit_generation(), edits, "and it can't be used");
