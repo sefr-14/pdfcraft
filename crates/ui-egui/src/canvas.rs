@@ -1316,7 +1316,8 @@ fn route_press(
                 out.guide = match press.phase {
                     PressPhase::Down { .. } => Some(crate::guides::GuideInput::Take(guide)),
                     PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => Some(crate::guides::GuideInput::Move(guide, pos)),
-                    PressPhase::Release { .. } | PressPhase::Cancel { .. } => Some(crate::guides::GuideInput::Release),
+                    PressPhase::Release { .. } => Some(crate::guides::GuideInput::Release),
+                    PressPhase::Cancel { .. } => Some(crate::guides::GuideInput::Cancel),
                     _ => None,
                 };
             }
@@ -2113,7 +2114,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         view.session.text_queue =
             Some(JobQueue::new(app.host.jobs_shared().clone(), wake, QueueOptions { name: "text-layers", ..QueueOptions::default() }));
     }
-    let (visible_pages, rest_pages) = text_demand(view, out.visible.clone(), chosen == QuickTool::Hand);
+    // This fork (OV7.3): a navigate-only tile asks for what the app's tool needs, so its text is
+    // there once a press picks it.
+    let (visible_pages, rest_pages) = text_demand(view, out.visible.clone(), app.quick_tool == QuickTool::Hand);
     view.want_text(&app.session, &visible_pages, &rest_pages);
 
     find_bar(view, info.pages.len(), rect, tool == QuickTool::EditText && can_modify, ui);

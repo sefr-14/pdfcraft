@@ -247,7 +247,7 @@ fn the_middle_button_scrolls_the_hovered_tile_without_a_click() {
     let mut h = two_tiles();
     let b = place(&h, 1);
     let p = viewport(&h, 0).center();
-    let top = h.state().views[0].page_screen_rect(0).unwrap().top();
+    let top = h.state().views[0].scroll_offset().y;
     let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: egui::Modifiers::NONE };
     h.event(egui::Event::PointerMoved(p));
     h.event(button(p, true));
@@ -256,7 +256,8 @@ fn the_middle_button_scrolls_the_hovered_tile_without_a_click() {
     h.event(egui::Event::PointerMoved(p + vec2(0.0, 120.0)));
     h.run_steps(12);
     assert!(h.state().views[0].auto_scrolling(), "the inactive tile keeps its auto-scroll");
-    assert!(h.state().views[0].page_screen_rect(0).unwrap().top() < top - 20.0, "and scrolls");
+    // Upstream's auto-scroll may take page 1 off screen by now, so the offset says how far.
+    assert!(h.state().views[0].scroll_offset().y > top + 20.0, "and scrolls");
     assert_eq!(place(&h, 1), b, "the active tile doesn't move");
     assert_eq!(h.state().active, Some(1));
 }
@@ -456,18 +457,23 @@ fn the_wheel_over_the_overlay_wizard_moves_no_tile() {
     assert_eq!((place(&h, 0), place(&h, 1)), (a, b), "the wizard's own window takes the wheel");
 }
 
-/// SYNC.15 (D2): upstream's hotbar is the active view's, as the tools it runs are. Tile View
-/// draws every tile's page area, and inactive tiles stop before the floating tools, the hotbar
-/// with them; drawn from each, it would be one bar (one area id) moved from tile to tile within
-/// the frame, left over the last tile drawn, active or not.
+/// SYNC.15 (D2), on v0.23.2's dock (SYNC.18b): the hotbar is the dock's one floating Toolbar
+/// panel, drawn once for the window and acting on the active view; it is no longer drawn from
+/// each tile, so it can't be left over the last tile drawn. Switching the active tile shows it
+/// still, in the same place.
 #[test]
 fn tile_view_shows_the_hotbar_over_the_active_tile() {
     let mut h = two_tiles();
-    let bar = |h: &Harness<'static, PdfCraftApp>| h.ctx.memory(|m| m.area_rect(egui::Id::unique("quick-bar")));
-    for active in [0, 1] {
+    let bar = |h: &Harness<'static, PdfCraftApp>| {
+        h.state().dock.layout().floating.iter().filter(|w| w.contains(&crate::side_panels::PanelId::Toolbar)).map(|w| w.rect).collect::<Vec<_>>()
+    };
+    let mut seen = None;
+    for active in [0, 1, 0] {
         h.state_mut().active = Some(active);
         h.run_steps(4);
-        let (Some(bar), tile) = (bar(&h), viewport(&h, active)) else { panic!("no hotbar") };
-        assert!(tile.expand(1.0).contains_rect(bar), "tile {active} active: the bar {bar:?} is over it ({tile:?})");
+        assert!(!h.state().hotbar_hidden(), "tile {active} active: the hotbar shows");
+        let bars = bar(&h);
+        assert_eq!(bars.len(), 1, "one hotbar for the window: {bars:?}");
+        assert_eq!(*seen.get_or_insert(bars[0]), bars[0], "it stays put when the active tile changes");
     }
 }

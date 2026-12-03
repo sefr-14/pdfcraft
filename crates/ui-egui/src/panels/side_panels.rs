@@ -179,6 +179,8 @@ pub(crate) const TOOLS_WIDTH: f32 = 272.0;
 /// after the splitter); the rail is 52 points wide, so it starts 10 points past the pane to end just inside that edge
 /// and leave the page's margin beyond it to the page.
 const TOOLBAR_INSET: f32 = 10.0;
+/// How far below the top of the dock area the floating toolbar starts.
+const TOOLBAR_TOP: f32 = 14.0;
 
 /// The arrangement of a new install: Tools at the start edge, the side-panel rail at the window edge,
 /// and the toolbar floating at the start of the page area. The side panels form one collapsed group.
@@ -191,7 +193,7 @@ pub fn default_workspace(rail_side: DockSide) -> Workspace<PanelId> {
     let (start, end) = if rail_edge(rail_side) == DockEdge::Start { (vec![side, tools], Vec::new()) } else { (vec![tools], vec![side]) };
     let page = Node::split(Axis::X, SplitSize::Ratio(PAGE_SHARE), Node::tabs(vec![PanelId::Document], 0), Node::dock(DockEdge::End, end));
     let root = Node::split(Axis::X, SplitSize::Ratio(START_SHARE), Node::dock(DockEdge::Start, start), page);
-    let rect = egui::Rect::from_min_size(egui::pos2(TOOLS_WIDTH + TOOLBAR_INSET, 14.0), egui::vec2(48.0, 400.0));
+    let rect = egui::Rect::from_min_size(egui::pos2(TOOLS_WIDTH + TOOLBAR_INSET, TOOLBAR_TOP), egui::vec2(48.0, 400.0));
     let floating = Floating::new(1, toolbar, rect);
     Workspace::new(Layout::new(Some(root), vec![floating]))
 }
@@ -214,6 +216,30 @@ fn keep_toolbar_in_the_margin(app: &mut PdfCraftApp) {
     };
     if let Some(x) = target.filter(|x| x.is_finite()) {
         move_toolbar(app, rect.translate(egui::vec2(x - rect.min.x, 0.0)));
+    }
+}
+
+/// This fork (OV11): while the active PDF shows its rulers, the toolbar at its place in the page's
+/// margin moves one ruler strip right and down, off both rulers, and goes back when they are
+/// hidden. A toolbar the user has dragged elsewhere stays where it is.
+fn keep_toolbar_clear_of_rulers(app: &mut PdfCraftApp) {
+    let want = app
+        .active
+        .and_then(|i| app.views.get(i))
+        .filter(|view| !view.organize)
+        .and_then(|view| app.doc_prefs.state(view.id))
+        .is_some_and(|state| state.prefs.rulers);
+    if want == app.toolbar_ruler_shift {
+        return;
+    }
+    let shift = |on: bool| if on { crate::rulers::STRIP } else { 0.0 };
+    let Some(rect) = toolbar_rect(&app.dock) else { return };
+    let start = if app.toolbar_tools_open { app.default_tools_width } else { 0.0 } + TOOLBAR_INSET;
+    let now = egui::pos2(start, TOOLBAR_TOP) + egui::Vec2::splat(shift(app.toolbar_ruler_shift));
+    app.toolbar_ruler_shift = want;
+    if (rect.min - now).length() <= 1.0 {
+        let to = egui::pos2(start, TOOLBAR_TOP) + egui::Vec2::splat(shift(want));
+        move_toolbar(app, rect.translate(to - rect.min));
     }
 }
 
@@ -249,7 +275,7 @@ fn fit_tools_to_window(app: &mut PdfCraftApp, ui: &Ui) {
         app.default_tools_width = width;
         if app.toolbar_tools_open
             && let Some(rect) = toolbar_rect(&app.dock)
-            && (rect.left() - previous - TOOLBAR_INSET).abs() <= 1.0
+            && (rect.left() - previous - TOOLBAR_INSET - if app.toolbar_ruler_shift { crate::rulers::STRIP } else { 0.0 }).abs() <= 1.0
         {
             move_toolbar(app, rect.translate(egui::vec2(width - previous, 0.0)));
         }
@@ -625,6 +651,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     let anchor = rail_anchor(app);
     keep_toolbar_in_the_margin(app);
     fit_tools_to_window(app, ui);
+    keep_toolbar_clear_of_rulers(app);
     refresh_specs(app, ui);
     let workspace = Arc::clone(&app.dock);
     // The rail lists the Accessibility Checker once the document has a report, and Search and Compare only while

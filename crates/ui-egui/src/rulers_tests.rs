@@ -458,8 +458,12 @@ fn the_hand_tool_shows_which_way_a_guide_under_it_moves() {
     assert_eq!(cursor_at(&mut h, p), egui::CursorIcon::ResizeVertical, "over the horizontal guide");
     let p = on_page(&h, 0, 0, 120.0, 220.0);
     assert_eq!(cursor_at(&mut h, p), egui::CursorIcon::ResizeHorizontal, "over the vertical guide");
+    // Away from the guides, the Hand's own cursor (upstream paints its hand), as far from them.
     let p = on_page(&h, 0, 0, 250.0, 300.0);
-    assert_eq!(cursor_at(&mut h, p), egui::CursorIcon::Grab, "away from the guides, the hand");
+    let hand = cursor_at(&mut h, p);
+    assert!(!matches!(hand, egui::CursorIcon::ResizeVertical | egui::CursorIcon::ResizeHorizontal), "away from the guides, the hand: {hand:?}");
+    let far = on_page(&h, 0, 0, 30.0, 30.0);
+    assert_eq!(cursor_at(&mut h, far), hand, "the Hand's cursor wherever no guide is");
     // Held and moved: the guide's cursor stays, though the page widget reports a drag.
     let from = on_page(&h, 0, 0, 250.0, 150.0);
     let to = on_page(&h, 0, 0, 250.0, 200.0);
@@ -480,8 +484,15 @@ fn a_guide_under_the_find_bar_is_not_taken() {
     h.state_mut().quick_tool = QuickTool::Hand;
     h.state_mut().views[0].open_find();
     h.run_steps(4);
-    let key = h.state().views[0].view_key();
-    let bar = h.ctx.memory(|m| m.area_rect(egui::Id::unique(("find-bar", key)))).expect("the find bar is drawn");
+    // Upstream's craft task bar, named "Find" for assistive technology: the widest such node over
+    // the document area is the bar itself (its field is inside it).
+    let area = h.state().views[0].viewport_rect();
+    let bar = h
+        .query_all_by_label("Find")
+        .map(|n| n.rect())
+        .filter(|r| area.contains_rect(*r))
+        .max_by(|a, b| a.area().total_cmp(&b.area()))
+        .expect("the find bar is drawn");
     let under = bar.center();
     let (page, xf) = {
         let app = h.state();

@@ -22,10 +22,11 @@ impl PdfCraftApp {
         if let Some(i) = self.active {
             self.tool_keys(i, ctx);
         }
-        // This fork (OV11): Delete or Backspace removes the selected guide (and nothing else).
+        // This fork (OV11): Backspace removes the selected guide too (Delete is the Delete
+        // command's, which removes the guide and nothing else).
         if let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) {
             let id = view.id;
-            crate::guides::keys(ctx, view, &mut self.doc_prefs, id);
+            crate::guides::backspace(ctx, view, &mut self.doc_prefs, id);
         }
     }
 

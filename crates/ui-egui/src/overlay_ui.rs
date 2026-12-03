@@ -1988,6 +1988,30 @@ pub(crate) fn wizard_id() -> egui::Id {
     egui::Id::unique("overlay-wizard")
 }
 
+/// The wizard's window is an egui window, which the framework's wheel split doesn't know about:
+/// without this, a wheel over it would also scroll or zoom the page under it. Once per context, a
+/// begin-pass callback (egui's callbacks run before the framework's plugin) takes the wheel events
+/// out of the raw input the framework splits while the pointer is over the wizard. egui has
+/// already read them by then, so the wizard's own scroll area and drawing views keep the wheel.
+pub(crate) fn guard_wheel(ctx: &egui::Context) {
+    let installed = egui::Id::unique("overlay-wizard-wheel-guard");
+    if ctx.data(|d| d.get_temp::<bool>(installed)).unwrap_or(false) {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(installed, true));
+    ctx.on_begin_pass(
+        "overlay-wizard-wheel",
+        std::sync::Arc::new(|ui: &mut egui::Ui| {
+            let ctx = ui.ctx();
+            let wizard = egui::LayerId::new(egui::Order::Middle, wizard_id());
+            let over = ctx.input(|i| i.pointer.latest_pos()).is_some_and(|at| ctx.layer_id_at(at) == Some(wizard));
+            if over {
+                ctx.input_mut(|i| i.raw.events.retain(|e| !matches!(e, egui::Event::MouseWheel { .. })));
+            }
+        }),
+    );
+}
+
 fn window(app: &mut PdfCraftApp, w: &mut Wizard, ctx: &egui::Context) {
     let t = Tokens::get(ctx);
     let screen = ctx.content_rect();

@@ -119,6 +119,8 @@ pub(crate) enum GuideInput {
     Move(GuideRef, Pos2),
     /// The press let go.
     Release,
+    /// The press was cancelled (Escape while it was held): the guide goes back where it was.
+    Cancel,
 }
 
 /// The guides of one page shown at `xf`: each with its line on screen and whether it shows
@@ -176,6 +178,10 @@ pub(crate) fn apply_input(view: &mut DocView, info: &DocInfo, prefs: &mut DocPre
             }
         }
         Some(GuideInput::Release) => view.guides.drag = None,
+        Some(GuideInput::Cancel) => {
+            cancel_drag(view, prefs, id);
+            view.guides.drag = None;
+        }
         None if pressed_elsewhere => {
             view.guides.selected = None;
             view.guides.drag = None;
@@ -231,16 +237,15 @@ pub(crate) fn paint(
     }
 }
 
-/// Delete or Backspace with a guide selected (and no text field taking the keys): delete it.
-/// The key is consumed, so a selected comment never goes with it.
-pub(crate) fn keys(ctx: &egui::Context, view: &mut DocView, prefs: &mut DocPrefs, id: DocId) {
+/// Backspace with a guide selected (and no text field taking the keys): delete it. The key is
+/// consumed. Delete goes through the Delete command (`commands.rs`), which does the same.
+pub(crate) fn backspace(ctx: &egui::Context, view: &mut DocView, prefs: &mut DocPrefs, id: DocId) {
     let Some(guide) = view.guides.selected else { return };
-    if ctx.egui_wants_keyboard_input() {
+    // A text field keeps its keys (the page canvas holding the keyboard doesn't count).
+    if craft::ui::runtime::focus::focused_rec(ctx).is_some_and(|rec| craft::ui::runtime::focus::takes_letters(&rec.stop.keys)) {
         return;
     }
-    let delete =
-        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) | i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace));
-    if delete {
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)) {
         prefs.remove_guide(id, guide);
         view.guides.selected = None;
         view.guides.drag = None;

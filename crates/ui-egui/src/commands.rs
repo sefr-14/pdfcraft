@@ -164,6 +164,13 @@ impl PdfCraftApp {
                     let organize = self.views[i].organize;
                     if organize {
                         let _ = self.execute(ctx, "page.delete");
+                    } else if let Some(guide) = self.views[i].guides.selected {
+                        // This fork (OV11): with a guide selected, Delete removes that guide and
+                        // nothing else, so a comment selected meanwhile stays.
+                        let id = self.views[i].id;
+                        self.doc_prefs.remove_guide(id, guide);
+                        self.views[i].guides.selected = None;
+                        self.views[i].guides.drag = None;
                     } else if let Some(doc) = self.session.get(self.views[i].id)
                         && doc.allows_annotation()
                         && self.views[i].session.comments.primary().is_some()

@@ -304,6 +304,7 @@ impl PdfCraftApp {
             last_right: RightPanel::Comments,
             notice_inset: 0.0,
             toolbar_tools_open: true,
+            toolbar_ruler_shift: false,
             default_tools_width: crate::panels::side_panels::TOOLS_WIDTH,
             right_before_read: None,
             comments_panel_closed: false,
@@ -805,6 +806,8 @@ impl eframe::App for PdfCraftApp {
         #[cfg(target_arch = "wasm32")]
         let _ = frame;
         self.begin_ui();
+        // This fork (OV10): the wheel over the Overlay wizard stays the wizard's.
+        crate::overlay_ui::guard_wheel(ui.ctx());
         // The native file panels the host's file service asked for, over this window.
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(panels) = self.file_panels.as_mut() {
