@@ -292,7 +292,7 @@ fn main() -> eframe::Result {
         }
     }));
     // The update helper (UPD.1): a copy of this program in an update's folder, started to install
-    // or repair it. It never opens a window. (Upstream's craft-update `--finish-update` stays out.)
+    // or repair it. It never opens a window. (Upstream's own self-updater and its helper stay out, SYNC.13.)
     if updates::run_helper_if_asked().is_some() {
         return Ok(());
     }
@@ -1125,7 +1125,8 @@ mod nightly_bootstrap_tests {
     fn stable_defaults_and_nightly_version_line() {
         assert!(!is_nightly());
         assert_eq!(app_id(), APP_ID);
-        assert_eq!(app_title(), "PdfCraft");
+        // This fork (BRAND.1): the window is titled with the fork's name.
+        assert_eq!(app_title(), "PDF Overlay");
         assert_eq!(app_icon_png(), APP_ICON_PNG);
         assert!(!built_version().is_empty());
         assert_eq!(nightly_version_line(), format!("PdfCraft {} (nightly-v1)", built_version()));
