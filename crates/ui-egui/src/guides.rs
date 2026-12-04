@@ -252,6 +252,17 @@ pub(crate) fn backspace(ctx: &egui::Context, view: &mut DocView, prefs: &mut Doc
     }
 }
 
+/// This fork (OV11): with a guide selected in view `i`, Delete removes that guide and nothing
+/// else, so a comment selected meanwhile stays. Whether it did.
+pub(crate) fn delete_selected(app: &mut crate::PdfCraftApp, i: usize) -> bool {
+    let Some(view) = app.views.get_mut(i) else { return false };
+    let Some(guide) = view.guides.selected.take() else { return false };
+    view.guides.drag = None;
+    let id = view.id;
+    app.doc_prefs.remove_guide(id, guide);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

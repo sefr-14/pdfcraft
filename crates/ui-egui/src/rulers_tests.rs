@@ -266,7 +266,7 @@ fn left_ruler(h: &Harness<'static, PdfCraftApp>, view: usize, y: f32) -> Pos2 {
 
 /// Within half a screen point at the view's zoom.
 fn near(got: f64, want: f64, h: &Harness<'static, PdfCraftApp>, view: usize) -> bool {
-    (got - want).abs() <= 0.6 / f64::from(h.state().views[view].zoom()).max(0.01)
+    (got - want).abs() <= 0.6 / h.state().views[view].zoom().max(0.01)
 }
 
 #[test]

@@ -299,7 +299,7 @@ fn main() -> eframe::Result {
     // `--overlay-update-verify` and `--overlay-update-result` come from the update helper (UPD.1);
     // the rest are this launch's own arguments.
     let (update_flags, args) = updates::Flags::take(raw_args.into_iter().map(|a| a.to_string_lossy().into_owned()).collect());
-    let mut startup = startup::Arguments::parse_for_profile(args.into_iter(), is_nightly());
+    let mut startup = startup::Arguments::parse_for_profile(args, is_nightly());
     if startup.version {
         return print_and_exit(&format!("pdfcraft {}", pdfcraft_engine::build_info::version()));
     }

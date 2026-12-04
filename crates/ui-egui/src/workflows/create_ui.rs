@@ -47,7 +47,6 @@ pub(crate) fn png_from_rgba(width: usize, height: usize, rgba: &[u8]) -> Result<
 }
 
 /// Why an optimized result wasn't saved (this fork, COMPRESS.1).
-#[cfg(not(target_arch = "wasm32"))]
 const EDITED_DURING_OPTIMIZE: &str =
     "The document changed while it was being optimized, so nothing was saved. Run it again to include your latest changes.";
 

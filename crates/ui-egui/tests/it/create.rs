@@ -337,7 +337,7 @@ fn a_failed_optimized_save_leaves_the_document_as_it_was() {
     // The second place can't be written (a scripted write failure stands for a missing folder);
     // the user is asked for another (the choose-first Reduce File Size, SYNC.17) and cancels.
     let bad = place("missing folder/plan (reduced).pdf");
-    let mut t = Scripted::with(Some("plan.pdf"), photo(), &[bad.clone()], Some(bad));
+    let mut t = Scripted::with(Some("plan.pdf"), photo(), std::slice::from_ref(&bad), Some(bad.clone()));
     let id = t.app().views[0].id;
     let ctx = t.h.ctx.clone();
     assert!(t.app_mut().apply_edit(&ctx, note("Unsaved")));

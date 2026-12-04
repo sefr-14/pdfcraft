@@ -1487,7 +1487,7 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
         // This fork (OV10, SYNC.18b): the measuring tools' notices and snap target beside the pointer.
         if matches!(cx.chosen, crate::QuickTool::Measure(_)) {
             let current = body.pages.first().map_or(0, |p| p.page);
-            crate::measure_ui::overlay(ui, &mut session.measure, cx.tools.doc, current, &cx.tools.wake);
+            crate::measure_ui::overlay(ui, &mut session.measure, cx.tools.doc, current, cx.tools.wake);
         }
         if let Some(why) = finish.refused.take() {
             session.objects.notice = Some(why);
