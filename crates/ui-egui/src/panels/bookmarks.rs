@@ -53,6 +53,9 @@ pub enum BmAction {
     /// child `index` of `parent` (counted in that list as it is; past the end appends), if the
     /// document is still the version (`stamp`) the drag began in.
     MoveTo {
+        /// The document the drag began in: checked before anything else, so a drop never moves
+        /// another document's bookmarks.
+        doc: pdfcraft_engine::DocId,
         paths: Vec<Vec<usize>>,
         parent: Vec<usize>,
         index: usize,
@@ -306,8 +309,9 @@ struct Row<'a> {
     open: bool,
 }
 
-/// The outline as a tree's display order: the rows under open groups.
-struct Rows<'a>(Vec<Row<'a>>);
+/// The outline as a tree's display order: the rows under open groups. The flag is set while the
+/// list's own drag is active (see `has_children`).
+struct Rows<'a>(Vec<Row<'a>>, bool);
 
 impl<'a> Rows<'a> {
     fn collect(items: &'a [OutlineItem], path: &mut Vec<usize>, open: &dyn Fn(&[usize]) -> bool, out: &mut Vec<Row<'a>>) {
@@ -336,8 +340,13 @@ impl DisplayOrder<Vec<usize>> for Rows<'_> {
     fn depth(&self, at: usize) -> usize {
         self.0.get(at).map_or(0, |r| r.path.len().saturating_sub(1))
     }
+    /// This fork (BOOKMARK.DND.1): while the list's own drag is active every bookmark can take
+    /// the dragged ones as children, so every row is a group to the drop (craft's tree takes a drop
+    /// into a group over its middle). The rows still draw, announce and open as what they are: their
+    /// disclosure comes from `ListRow::group`, set from the real children, and the flag is off as
+    /// soon as no drag is held.
     fn has_children(&self, at: usize) -> bool {
-        self.0.get(at).is_some_and(|r| !r.item.children.is_empty())
+        self.0.get(at).is_some_and(|r| self.1 || !r.item.children.is_empty())
     }
     fn open(&self, at: usize) -> bool {
         self.0.get(at).is_some_and(|r| r.open)
@@ -400,16 +409,17 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let open = |path: &[usize]| searching || open_set.is_open(&path.to_vec());
     let mut rows = Vec::new();
     Rows::collect(outline, &mut Vec::new(), &open, &mut rows);
-    let rows = Rows(rows);
-
     let list_id = list_id(id);
+    let drag_on = dragging(ui.ctx(), id);
+    let rows = Rows(rows, drag_on && editable && !searching && !partial);
+
     // This fork (BOOKMARK.DND.1): a drag belongs to the outline it began on. The version is kept
     // from its first pass; a change underneath (another tab, Undo, a script) ends the drag with
     // nothing moved, and a drop is stamped with the version it began in, so the engine refuses it
     // all the same if it comes.
     let drag_key = list_id.with("drag-began");
     let began: Option<(u64, usize)> = ui.data(|d| d.get_temp(drag_key));
-    if dragging(ui.ctx(), id) {
+    if drag_on {
         match began {
             None => {
                 ui.data_mut(|d| d.insert_temp(drag_key, stamp));
@@ -439,8 +449,32 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     // is shown whole (not while searching, and not while the panel leaves bookmarks out).
     let list = if editable && !searching && !partial { list.reorder(ReorderRule::new().keys(ReorderKeys::AltArrows).into_groups()) } else { list };
 
+    // This fork (BOOKMARK.DND.1): the closed bookmark a drag rests on, found as the rows are shown.
+    let dragged: Vec<Vec<usize>> = if drag_on {
+        craft::ui::runtime::drag::active::<craft::ui::contract::ListDrag<Vec<usize>>>(ui.ctx()).map(|d| d.keys.clone()).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut resting: Option<Vec<usize>> = None;
+    // This fork (BOOKMARK.DND.1): the row whose middle the pointer is over while dragging, where
+    // craft's tree shows a drop into the row; such a drop adds the last child (`drop_place`).
+    let pointer = ui.input(|i| i.pointer.latest_pos());
+    let mut into: Option<Vec<usize>> = None;
     let out = list.show_items(ui, &rows, &mut |path, icx| {
         let Some(item) = item_at(outline, path) else { return ListRow::new("") };
+        if drag_on && icx.row.pointer_over {
+            if !item.children.is_empty() && !open(path) && !dragged.iter().any(|d| path.starts_with(d)) {
+                resting = Some(path.clone());
+            }
+            if let Some(p) = pointer
+                && icx.rect.height() > 0.0
+            {
+                let from_top = (p.y - icx.rect.min.y) / icx.rect.height();
+                if (INTO_EDGE..1.0 - INTO_EDGE).contains(&from_top) {
+                    into = Some(path.clone());
+                }
+            }
+        }
         let depth = path.len().saturating_sub(1);
         let (strong, italic, color) = title_style(item, depth);
         let mut r = ListRow::new(item.title.clone()).state(icx.row.clone()).depth(depth).strong(strong).italic(italic);
@@ -458,6 +492,42 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
 
     if held != before {
         view.bookmarks.set_selection(held, stamp);
+    }
+    // This fork (BOOKMARK.DND.1): a closed bookmark the drag rests on opens after a moment, in the
+    // panel only (nothing is written to the document), so the drag can go under what it holds.
+    // The wait starts again when the pointer moves to another row or off the rows, and ends with
+    // the drag or when the panel skips a pass (another document became active).
+    let hover_key = list_id.with("hover-open");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let now = ui.input(|i| i.time);
+    let prior: Option<(Vec<usize>, f64, u64)> = ui.data(|d| d.get_temp(hover_key));
+    match resting {
+        Some(path) => {
+            let since = match prior {
+                Some((held, since, last)) if held == path && last.saturating_add(1) >= pass => since,
+                _ => now,
+            };
+            if now - since >= HOVER_OPENS_AFTER {
+                view.bookmarks_open.set(&path, true);
+                ui.data_mut(|d| d.remove::<(Vec<usize>, f64, u64)>(hover_key));
+                ui.ctx().request_repaint();
+            } else {
+                ui.data_mut(|d| d.insert_temp(hover_key, (path, since, pass)));
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(HOVER_OPENS_AFTER - (now - since)));
+            }
+        }
+        None => ui.data_mut(|d| d.remove::<(Vec<usize>, f64, u64)>(hover_key)),
+    }
+    // This fork (BOOKMARK.DND.1): a search hides the bookmarks between the ones it shows, so a
+    // place among these rows isn't a place in the outline: nothing is dragged, and the list says why.
+    if editable && searching && !partial {
+        let rect = out.response.rect;
+        let refused =
+            ui.input(|i| i.pointer.primary_down() && i.pointer.is_decidedly_dragging() && i.pointer.press_origin().is_some_and(|p| rect.contains(p)));
+        if refused {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
+            out.response.show_tooltip_text(tl!("Clear the search to rearrange bookmarks"));
+        }
     }
     view.bookmarks.finish_frame(rows.0.iter().map(|r| r.path.clone()));
 
@@ -494,8 +564,8 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
             }
             // This fork (BOOKMARK.DND.1): a drop moves the dragged bookmarks as they are.
             CollectionEvent::Reorder(EditEvent::Commit { after: moved, .. } | EditEvent::Set { after: moved, .. }) if editable && !searching => {
-                if let Some((parent, index)) = drop_place(&rows.0, &moved) {
-                    result.bookmark = Some(BmAction::MoveTo { paths: moved.keys, parent, index, stamp: drag_stamp });
+                if let Some((parent, index)) = drop_place(&rows.0, &moved, into.as_deref()) {
+                    result.bookmark = Some(BmAction::MoveTo { doc: id, paths: moved.keys, parent, index, stamp: drag_stamp });
                 }
             }
             CollectionEvent::ContextMenu(request) if editable => {
@@ -512,6 +582,7 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     // The drag's version goes with the drag (its drop, if any, came this pass).
     if !dragging(ui.ctx(), id) {
         ui.data_mut(|d| d.remove::<(u64, usize)>(drag_key));
+        ui.data_mut(|d| d.remove::<(Vec<usize>, f64, u64)>(hover_key));
     }
     let group = view.bookmarks.paths();
     if let Some(path) = target.clone() {
@@ -627,14 +698,27 @@ fn group_menu(ui: &mut egui::Ui, outline: &[OutlineItem], group: &[Vec<usize>], 
     MenuItem::new(tl!("Delete")).enabled(false).show(ui);
 }
 
+/// This fork (BOOKMARK.DND.1): how long a drag rests on a closed bookmark before it opens, in
+/// seconds.
+const HOVER_OPENS_AFTER: f64 = 0.7;
+
+/// This fork (BOOKMARK.DND.1): the share of a row's height at its top and bottom outside its
+/// middle, where craft's tree takes a drop into a group (its `reorder::GROUP_EDGE`, which every row
+/// is while dragging: see `Rows::has_children`).
+const INTO_EDGE: f32 = 0.25;
+
 /// This fork (BOOKMARK.DND.1): where a drop the list reports lands in the outline: the parent
 /// and the place in its list as it is now (past the end appends). `rows` is the display order
 /// the list was shown in; `moved.to` counts in it once `moved.keys` are taken out.
-fn drop_place(rows: &[Row<'_>], moved: &ReorderMove<Vec<usize>>) -> Option<(Vec<usize>, usize)> {
+fn drop_place(rows: &[Row<'_>], moved: &ReorderMove<Vec<usize>>, into: Option<&[usize]>) -> Option<(Vec<usize>, usize)> {
     if moved.copy || moved.keys.is_empty() {
         return None;
     }
     let parent = moved.parent.clone().unwrap_or_default();
+    // A drop into the middle of a row adds the last child, whether or not the row is open.
+    if moved.parent.is_some() && into == Some(parent.as_slice()) {
+        return Some((parent, usize::MAX));
+    }
     let remaining = rows.iter().map(|r| r.path.as_slice()).filter(|p| !moved.keys.iter().any(|k| k.as_slice() == *p));
     // The row the bookmarks land before, past what is inside a moved bookmark (that moves too).
     let next = remaining.skip(moved.to).find(|p| !moved.keys.iter().any(|k| p.starts_with(k)));
@@ -681,9 +765,9 @@ mod drop_places {
         // [0] [0,0] [0,1] [1] [2]
         let shown = rows(&item, &[&[0], &[0, 0], &[0, 1], &[1], &[2]]);
         // [2] dragged between [0,0] and [0,1]: remaining [0] [0,0] [0,1] [1], to 2, inside [0].
-        assert_eq!(drop_place(&shown, &mv(&[&[2]], 2, Some(&[0]))), Some((vec![0], 1)));
+        assert_eq!(drop_place(&shown, &mv(&[&[2]], 2, Some(&[0])), None), Some((vec![0], 1)));
         // [0,1] dragged to the top: before [0], at the top level.
-        assert_eq!(drop_place(&shown, &mv(&[&[0, 1]], 0, None)), Some((vec![], 0)));
+        assert_eq!(drop_place(&shown, &mv(&[&[0, 1]], 0, None), None), Some((vec![], 0)));
     }
 
     #[test]
@@ -691,7 +775,7 @@ mod drop_places {
         let item = bookmark();
         let shown = rows(&item, &[&[0], &[0, 0], &[1], &[2]]);
         // [2] dropped after [0,0] inside [0]: the next row, [1], is not [0]'s child.
-        assert_eq!(drop_place(&shown, &mv(&[&[2]], 2, Some(&[0]))), Some((vec![0], usize::MAX)));
+        assert_eq!(drop_place(&shown, &mv(&[&[2]], 2, Some(&[0])), None), Some((vec![0], usize::MAX)));
     }
 
     #[test]
@@ -700,7 +784,7 @@ mod drop_places {
         let shown = rows(&item, &[&[0], &[1], &[1, 0], &[2]]);
         // [1] dragged up one level row: remaining [0] [1,0] [2]; to 1 means past [0] at the top
         // level, and [1,0] (inside the moved bookmark) is skipped: before [2].
-        assert_eq!(drop_place(&shown, &mv(&[&[1]], 1, None)), Some((vec![], 2)));
+        assert_eq!(drop_place(&shown, &mv(&[&[1]], 1, None), None), Some((vec![], 2)));
     }
 
     #[test]
@@ -709,6 +793,21 @@ mod drop_places {
         let shown = rows(&item, &[&[0], &[1]]);
         let mut copy = mv(&[&[1]], 0, None);
         copy.copy = true;
-        assert_eq!(drop_place(&shown, &copy), None);
+        assert_eq!(drop_place(&shown, &copy, None), None);
+    }
+
+    #[test]
+    fn a_drop_into_the_middle_of_a_row_adds_its_last_child() {
+        let item = bookmark();
+        // [0] open with [0,0]; [1] a bookmark without children.
+        let shown = rows(&item, &[&[0], &[0, 0], &[1], &[2]]);
+        // [2] into [0]: craft reports it as before [0,0] inside [0]; the middle makes it the last.
+        assert_eq!(drop_place(&shown, &mv(&[&[2]], 1, Some(&[0])), Some(&[0])), Some((vec![0], usize::MAX)));
+        // The same place reached over [0]'s bottom edge (not its middle) stays the first child.
+        assert_eq!(drop_place(&shown, &mv(&[&[2]], 1, Some(&[0])), None), Some((vec![0], 0)));
+        // [2] into [1], which has no children yet.
+        assert_eq!(drop_place(&shown, &mv(&[&[2]], 3, Some(&[1])), Some(&[1])), Some((vec![1], usize::MAX)));
+        // A middle under the pointer that isn't the drop's parent changes nothing.
+        assert_eq!(drop_place(&shown, &mv(&[&[2]], 1, Some(&[0])), Some(&[1])), Some((vec![0], 0)));
     }
 }

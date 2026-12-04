@@ -3,7 +3,7 @@
 
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_engine::Edit;
 use pdfcraft_ui_egui::PdfCraftApp;
 
@@ -233,9 +233,11 @@ fn a_place_the_bookmarks_cannot_go_takes_no_drop() {
         let doc = h.state().session.get(id).unwrap();
         (doc.edit_generation(), std::sync::Arc::as_ptr(&doc.bytes).addr())
     };
-    h.state_mut().move_bookmarks_to(&egui::Context::default(), vec![vec![0]], vec![0, 0], 0, stamp);
+    h.state_mut().move_bookmarks_to(&egui::Context::default(), id, vec![vec![0]], vec![0, 0], 0, stamp);
     assert_eq!(outline(&h), "A[a1,a2],B,C");
     assert_eq!(undo_label(&h), before);
+    // The notice is shown by the next pass (upstream's notices, SYNC.18b).
+    h.run_steps(1);
     assert!(crate::support::shown_notice(&h).is_some_and(|text| text.contains("inside itself")), "{:?}", crate::support::shown_notice(&h));
 }
 
@@ -338,7 +340,7 @@ fn a_drop_after_the_document_changed_moves_nothing() {
     // The outline changes underneath, as another tab or a script would change it.
     h.state_mut().session.apply(id, Edit::MoveBookmark { from: vec![1], to_parent: vec![], index: 2 }).unwrap();
     let before = outline(&h);
-    h.state_mut().move_bookmarks_to(&egui::Context::default(), vec![vec![2]], vec![], 0, stale);
+    h.state_mut().move_bookmarks_to(&egui::Context::default(), id, vec![vec![2]], vec![], 0, stale);
     assert_eq!(outline(&h), before, "nothing moved");
     assert_eq!(undo_label(&h).as_deref(), Some("Move bookmark"), "no group step");
     // A drag in flight ends when the panel sees the change.
@@ -364,4 +366,151 @@ fn a_click_on_a_draggable_row_still_selects_and_goes_there() {
     assert_eq!(h.state().views[0].current(), 2);
     assert!(!h.state().bookmark_drag_active(&h.ctx));
     assert_eq!(outline(&h), "A,B,C,D");
+}
+
+/// The outline of the document `id` as `Title[Child,…]`.
+fn outline_of(h: &Harness<'static, PdfCraftApp>, id: pdfcraft_engine::DocId) -> String {
+    fn level(items: &[pdfcraft_render::OutlineItem]) -> String {
+        items
+            .iter()
+            .map(|i| if i.children.is_empty() { i.title.clone() } else { format!("{}[{}]", i.title, level(&i.children)) })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+    level(&h.state().session.get(id).unwrap().info.outline)
+}
+
+/// The first document of `harness(bookmarks)` and a second one with its own bookmarks W, X, Y,
+/// opened after it; the first is active again.
+fn two_documents(bookmarks: &[(&[usize], &str, usize)]) -> (Harness<'static, PdfCraftApp>, pdfcraft_engine::DocId, pdfcraft_engine::DocId) {
+    let mut h = harness(bookmarks);
+    let first = h.state().views[0].id;
+    h.state_mut().open_bytes(&egui::Context::default(), "other.pdf", None, PAGES.to_vec()).expect("opens");
+    h.run_steps(3);
+    let second = h.state().active_ids().map(|(_, id)| id).unwrap();
+    assert_ne!(first, second, "the new document is active");
+    for title in ["W", "X", "Y"] {
+        h.state_mut().apply_edit(
+            &egui::Context::default(),
+            Edit::AddBookmark { parent: vec![], index: usize::MAX, title: title.into(), page: 0, left: None, top: None },
+        );
+    }
+    h.state_mut().execute(&egui::Context::default(), "view.previous_tab");
+    h.run_steps(4);
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(first));
+    (h, first, second)
+}
+
+/// A drop never moves another document's bookmarks: not when the tab changes under a drag, and
+/// not when a move names another document than the active one, whatever version it carries.
+#[test]
+fn a_drag_does_not_move_bookmarks_in_another_document() {
+    let (mut h, first, second) = two_documents(FLAT);
+    let undo = |h: &Harness<'static, PdfCraftApp>, id| h.state().session.get(id).unwrap().can_undo().map(str::to_owned);
+    let (undo_first, undo_second) = (undo(&h, first), undo(&h, second));
+    // A drag begun in the first document, let go while the second is shown.
+    let at = aim(&h, "D", On::After);
+    drag_to(&mut h, "A", at);
+    assert!(h.state().bookmark_drag_active(&h.ctx));
+    h.state_mut().execute(&egui::Context::default(), "view.next_tab");
+    h.run_steps(2);
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(second));
+    release(&mut h, at);
+    assert_eq!(outline_of(&h, first), "A,B,C,D");
+    assert_eq!(outline_of(&h, second), "W,X,Y");
+    assert_eq!((undo(&h, first), undo(&h, second)), (undo_first.clone(), undo_second.clone()), "no undo step in either");
+    // A move that names the first document while the second is active is refused, even with the
+    // second document's own current version: the document is checked apart from the version.
+    let current = {
+        let doc = h.state().session.get(second).unwrap();
+        (doc.edit_generation(), std::sync::Arc::as_ptr(&doc.bytes).addr())
+    };
+    h.state_mut().move_bookmarks_to(&egui::Context::default(), first, vec![vec![0]], vec![], 3, current);
+    h.run_steps(1);
+    assert_eq!(outline_of(&h, first), "A,B,C,D");
+    assert_eq!(outline_of(&h, second), "W,X,Y");
+    assert_eq!((undo(&h, first), undo(&h, second)), (undo_first, undo_second));
+    assert!(crate::support::shown_notice(&h).is_some_and(|text| text.contains("another document")), "{:?}", crate::support::shown_notice(&h));
+}
+
+/// While a drag is held every row takes a drop into itself, but the rows still show and announce
+/// what they are, the selection stays, and once the drag is over the keys work as before.
+#[test]
+fn while_dragging_the_rows_keep_their_disclosure_selection_and_keys() {
+    let mut h = harness(NESTED);
+    click(&mut h, "B", Modifiers::NONE);
+    let titles = ["A", "a1", "a2", "B", "C"];
+    // The selected B is dragged (a drag of an unselected row would select it) and held over the
+    // middle of C, which has no children.
+    let expanded = |h: &Harness<'static, PdfCraftApp>| titles.map(|t| h.get_by_label(t).accesskit_node().data().is_expanded());
+    let (shown, picked) = (expanded(&h), selected(&h));
+    assert_eq!(shown, [Some(true), None, None, None, None], "only A is a group");
+    let at = aim(&h, "C", On::Onto);
+    drag_to(&mut h, "B", at);
+    assert!(h.state().bookmark_drag_active(&h.ctx));
+    assert_eq!(expanded(&h), shown, "no row turns into a group while dragging");
+    assert_eq!(selected(&h), picked, "the drag doesn't change the selection");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().bookmark_drag_active(&h.ctx));
+    assert_eq!(outline(&h), "A[a1,a2],B,C");
+    assert_eq!(expanded(&h), shown);
+    // Right on a bookmark without children opens nothing; Left on an open group closes it.
+    click(&mut h, "B", Modifiers::NONE);
+    h.key_press(Key::ArrowRight);
+    h.run_steps(3);
+    assert_eq!(expanded(&h), shown);
+    click(&mut h, "A", Modifiers::NONE);
+    h.key_press(Key::ArrowLeft);
+    h.run_steps(3);
+    assert!(h.query_by_label("a1").is_none(), "A closed");
+    assert_eq!(outline(&h), "A[a1,a2],B,C");
+}
+
+/// Rest the pointer at `at` for `steps` passes (a quarter second each).
+fn rest(h: &mut Harness<'static, PdfCraftApp>, at: egui::Pos2, steps: usize) {
+    for _ in 0..steps {
+        h.event(egui::Event::PointerMoved(at));
+        h.step();
+    }
+}
+
+/// The wait before a closed bookmark opens starts again when the pointer leaves it, when the drag
+/// ends, and when another document was shown in between.
+#[test]
+fn the_wait_to_open_starts_again_off_the_row_after_the_drag_and_after_another_document() {
+    let (mut h, _first, _second) = two_documents(NESTED);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Panel Menu").click();
+    h.run_steps(2);
+    h.get_by_label("Collapse all bookmarks").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("a1").is_none());
+    let (on_a, on_b) = (aim(&h, "A", On::Onto), aim(&h, "B", On::Onto));
+    drag_to(&mut h, "C", on_b);
+    // Half a second on A, a moment on B, then half a second on A again: not long enough at once.
+    rest(&mut h, on_a, 2);
+    rest(&mut h, on_b, 1);
+    rest(&mut h, on_a, 2);
+    assert!(h.query_by_label("a1").is_none(), "the wait started again when the pointer came back");
+    // Long enough now (the row opens in one pass and shows in the next).
+    rest(&mut h, on_a, 4);
+    h.get_by_label("a1");
+    // The drag ends; A is closed again; a new drag waits from the start.
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Panel Menu").click();
+    h.run_steps(2);
+    h.get_by_label("Collapse all bookmarks").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("a1").is_none());
+    drag_to(&mut h, "C", on_b);
+    rest(&mut h, on_a, 2);
+    // Another document is shown for a pass, then this one again, the drag still held.
+    h.state_mut().execute(&egui::Context::default(), "view.next_tab");
+    h.step();
+    h.state_mut().execute(&egui::Context::default(), "view.previous_tab");
+    rest(&mut h, on_a, 2);
+    assert!(h.query_by_label("a1").is_none(), "the wait started again after the other document");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
 }

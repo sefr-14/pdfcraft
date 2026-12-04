@@ -1461,8 +1461,8 @@ impl PdfCraftApp {
             return;
         }
         // This fork (BOOKMARK.DND.1): a drag dropped in the panel.
-        if let A::MoveTo { paths, parent, index, stamp } = action {
-            self.move_bookmarks_to(ctx, paths, parent, index, stamp);
+        if let A::MoveTo { doc, paths, parent, index, stamp } = action {
+            self.move_bookmarks_to(ctx, doc, paths, parent, index, stamp);
             return;
         }
         let Some((i, id)) = self.active_ids() else { return };
@@ -1599,13 +1599,28 @@ impl PdfCraftApp {
     /// undoable change. Each bookmark keeps everything it has: this is a move of the bookmarks
     /// themselves, never a cut and a paste.
     ///
-    /// Nothing happens, and a message says so, when the document is no longer the version
+    /// Nothing happens, and a message says so, when `doc` (the document the drag began in) is
+    /// not the active document, or when the document is no longer the version
     /// (`stamp`) the paths were taken in: they may name other bookmarks now. A place the
     /// bookmarks can't go changes nothing and shows why; a place they already are changes
     /// nothing and adds no undo step. Afterwards the moved bookmarks are selected where they
     /// went, and their new parent opens.
-    pub fn move_bookmarks_to(&mut self, ctx: &egui::Context, paths: Vec<Vec<usize>>, parent: Vec<usize>, index: usize, stamp: (u64, usize)) {
+    pub fn move_bookmarks_to(
+        &mut self,
+        ctx: &egui::Context,
+        doc: pdfcraft_engine::DocId,
+        paths: Vec<Vec<usize>>,
+        parent: Vec<usize>,
+        index: usize,
+        stamp: (u64, usize),
+    ) {
         let Some((i, id)) = self.active_ids() else { return };
+        // The document the drag began in, checked apart from the version: a drop never moves another
+        // document's bookmarks, whatever its version reads.
+        if id != doc {
+            self.notify_tr("The bookmarks were dragged in another document, so nothing was moved.");
+            return;
+        }
         let Some(doc) = self.session.get(id) else { return };
         if crate::content_version(doc) != stamp {
             if let Some(view) = self.views.get_mut(i) {
