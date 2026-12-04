@@ -57,6 +57,10 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         // Below room for the current mode, the search icon and the three document buttons, the buttons give way
         // (their commands stay in the menus and on their shortcuts) so the search never lands on the strip.
         let document_buttons = ui.available_width() >= 200.0;
+        // This fork (OV1, SYNC.18b): the labelled Overlay button needs about 110 points more; it
+        // gives way first (Overlay compare stays in the File menu and the palette), so the
+        // search never lands on the strip at the smallest window either.
+        let overlay_button = ui.available_width() >= 140.0 + 116.0 + 110.0;
         // A tab shows its tools panel. With the panel closed, no tab is selected, so the
         // framework can select the same workspace again by pointer, keyboard, or accessibility.
         let shown = MODES.iter().position(|(mode, _)| app.left_open() && *mode == app.mode);
@@ -77,7 +81,9 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     IconButton::command(IconId::new("printer"), "print.dialog").show(ui);
                 }
                 // This fork (OV1): Overlay compare, at the right edge with the document buttons.
-                crate::overlay_ui::toolbar_button(ui);
+                if overlay_button {
+                    crate::overlay_ui::toolbar_button(ui);
+                }
             })
             .show(ui, |ui, _| {
                 if hidden.toolbar {

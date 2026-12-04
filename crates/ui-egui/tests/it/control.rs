@@ -565,7 +565,13 @@ fn control_drag_from_the_ruler_makes_a_guide_that_ui_state_lists() {
     let x = (num(&page[0]) + num(&page[2])) / 2.0;
     let (top, to) = (num(&viewport[1]) - 10.0, num(&page[1]) + 0.4 * (num(&page[3]) - num(&page[1])));
     assert!(to < num(&viewport[3]), "the target is on screen");
-    ok(&mut h, &c, "ui.drag", json!({ "from": [x, top], "to": [x, to], "steps": 8 }));
+    // Since SYNC.18b the framework's control channel drags as a held click, moves and a release.
+    ok(&mut h, &c, "ui.click", json!({ "x": x, "y": top, "hold": true }));
+    for step in 1..=8 {
+        let y = top + (to - top) * f64::from(step) / 8.0;
+        ok(&mut h, &c, "ui.move", json!({ "x": x, "y": y }));
+    }
+    ok(&mut h, &c, "ui.release", json!({ "x": x, "y": to }));
     h.run_steps(3);
     let state = ok(&mut h, &c, "ui.state", json!({}));
     let guides = state["active"]["guides"].as_array().unwrap().clone();
@@ -1618,14 +1624,15 @@ fn a_plan_scale_picked_or_typed_applies_at_once() {
     // plan writes it.
     h.get_by_label("Metric").click();
     h.run_steps(2);
-    h.get_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.value().is_some_and(|v| v == "Common scales")).click();
+    h.get_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.label().is_some_and(|v| v == "Common scales")).click();
     h.run_steps(2);
     h.get_by_label("1:200").click_accesskit();
     h.run_steps(3);
     assert_eq!(read(&h), ("12.00 m".to_string(), "1:200".to_string()));
     // Typed, in the other notations; leaving the field applies.
     fn field<'a>(h: &'a Harness<'static, PdfCraftApp>) -> egui_kittest::Node<'a> {
-        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Drawing scale")
+        // Since SYNC.18b the panel's "Drawing scale" group holds the typed field, named "Scale".
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Scale")
     }
     for (typed, label) in [("1/50", "3.00 m"), ("1:100", "6.00 m")] {
         field(&h).click();

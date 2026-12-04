@@ -344,7 +344,8 @@ fn unsaved_documents_are_asked_about_and_cancel_installs_nothing() {
     settle(&mut h);
     h.get_by_label("Update and Restart").click();
     settle(&mut h);
-    h.get_by_label_contains("Save changes to");
+    // Upstream's question names the document in its title and its message.
+    assert!(h.query_all_by_label_contains("Save changes to").next().is_some(), "the save question is asked");
     assert!(installer.handed_off.lock().unwrap().is_none(), "nothing is handed over while a question is open");
     h.get_by_label("Cancel").click();
     h.run_steps(4);

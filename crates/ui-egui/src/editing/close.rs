@@ -187,6 +187,9 @@ impl PdfCraftApp {
         }
         let dirty = self.dirty_documents();
         if dirty.is_empty() {
+            // This fork (UPD.1, SYNC.18b): a staged update is handed off as the app closes the
+            // window itself, as before SYNC.18b, whether or not the shell asks `close_requested`.
+            self.hand_off_update();
             close_root_window(ctx);
             return true;
         }
@@ -396,6 +399,8 @@ impl PdfCraftApp {
         // Keep the completed quit until the window closes: settings still need the session saved
         // before the guard closed its documents.
         if finished && self.close_guard.as_ref().is_some_and(|guard| guard.scope() == CloseScope::Quit) {
+            // This fork (UPD.1, SYNC.18b): as in `request_quit`.
+            self.hand_off_update();
             close_root_window(ctx);
             return;
         }

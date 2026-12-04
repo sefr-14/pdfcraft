@@ -95,7 +95,9 @@ impl crate::PdfCraftApp {
                 }),
                 "viewport": [v.viewport_rect().min.x, v.viewport_rect().min.y, v.viewport_rect().max.x, v.viewport_rect().max.y],
                 "find_open": v.find.is_some(),
-                "rulers": self.show_rulers,
+                // This fork (OV11): the view's PDF's rulers (replaced by the details below for the
+                // active view).
+                "rulers": self.doc_prefs.state(v.id).is_some_and(|s| s.prefs.rulers),
                 "page_errors": v.page_errors().iter().map(|(p, e)| json!({ "page": p + 1, "error": e })).collect::<Vec<_>>(),
                 // Pages cut at the renderer's limits (#623), 1-based.
                 "cut_pages": v.cut_pages().iter().map(|p| p + 1).collect::<Vec<_>>(),
@@ -162,7 +164,8 @@ impl crate::PdfCraftApp {
             "theme": format!("{:?}", self.root_env(ctx).resolved(ctx).mode),
             "theme_preference": format!("{:?}", self.theme_preference),
             "show_page_edge_shadows": self.show_page_edge_shadows,
-            "rulers": self.show_rulers,
+            // This fork (OV11): rulers belong to each PDF; this is the active one's.
+            "rulers": active.and_then(|v| self.doc_prefs.state(v.id)).is_some_and(|s| s.prefs.rulers),
             "language": self.language,
             "notice": notice,
             "progress": progress,

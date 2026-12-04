@@ -17,6 +17,17 @@ Review upstream changes before replacing the snapshot and run the lifecycle and 
 | [LICENSE-MIT](edit-session/LICENSE-MIT) | `665a942f9317a358930b470ad522a22a58ff6c346db0395463ec84dd3e19d775` |
 | [LICENSE-APACHE](edit-session/LICENSE-APACHE) | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
 
+## egui and eframe in this fork (SYNC.18b)
+
+Until SYNC.18b this fork vendored egui and eframe with five patches of its own, all for several
+windows (TAB.WINDOW.1): parenting dialogs to a native secondary window, frames for idle windows,
+loader rounds over several viewports, `assistive_technology_active`, and AccessKit adapters for
+secondary windows. TAB.WINDOW.1 was deferred in SYNC.18b (the owner's Alternative C), so the
+vendored copies are retired: egui and eframe come unpatched from storytold/egui
+`f5025284445ea19c35f746d96fc0b75468b3f560`, as upstream's do. The patches and their review
+records are archived under [`docs/archive/tab-window-1/`](../docs/archive/tab-window-1/), and the
+code is in the history (the TAB.WINDOW merges `c203de30` and `99751f21`).
+
 ## Window-stack provenance after the egui 0.37 migration
 
 The checked-in, resolved Cargo graph pins `winit` to storytold/winit
@@ -73,8 +84,9 @@ Other resource categories retain their existing parent-chain lookup.
 **hayro in this fork (SYNC.18a).** Upstream v0.22.0 takes the hayro crates from storytold/craft-libs
 (git patches in the root `Cargo.toml`) and no longer vendors them; the patches listed below for
 them are craft-libs' now. This fork keeps one crate here: `vendor/hayro` is craft-libs'
-`vendor/hayro` at `9eb02be84f21898e247daeb2af5827c9fe85a3a0` (the revision every other hayro crate
-is pinned to) plus the fork's two patches, and `[patch.crates-io] hayro` points at it:
+`vendor/hayro` at the revision every other hayro crate is pinned to
+(`9eb02be84f21898e247daeb2af5827c9fe85a3a0` in SYNC.18a, `9888a585552d872ec94734daf064f96a0a25c41e`
+since SYNC.18b; only `src/lib.rs` and `src/renderer.rs` differ from it) plus the fork's two patches, and `[patch.crates-io] hayro` points at it:
 (this fork, OV9) View ▸ Thin lines, and (this fork, overlay step 3) PDF's luminosity in luminosity
 soft masks. Thin lines is now a scope, `hayro::with_thin_lines(on, f)` (a thread-local restored on
 return or unwind), rather than a `RenderSettings` field, because craft-pdf builds `RenderSettings`

@@ -138,11 +138,14 @@ impl DocView {
 
     /// Whether a Find step to the current match leaves the view where it is (this fork, OV12): the
     /// match was drawn in the last pass wholly inside the middle half of the view, both ways, and
-    /// nothing else is moving the view (a pending go-to), so the last pass's places still hold.
+    /// nothing else is moving the view (a pending go-to, or a zoom set since that pass), so the
+    /// last pass's places still hold.
     fn match_stays(&self) -> bool {
         let (Some(m), view) = (self.find_match_screen_rect(), self.viewport_rect()) else { return false };
         let within = |lo: f32, hi: f32, from: f32, len: f32| lo >= from + len * 0.25 && hi <= from + len * 0.75;
-        self.view.go_to.is_none()
+        let same_zoom = self.canvas_view().is_some_and(|c| (c.zoom - self.view.zoom).abs() <= f64::EPSILON * self.view.zoom.abs().max(1.0));
+        same_zoom
+            && self.view.go_to.is_none()
             && view.is_positive()
             && within(m.left(), m.right(), view.left(), view.width())
             && within(m.top(), m.bottom(), view.top(), view.height())

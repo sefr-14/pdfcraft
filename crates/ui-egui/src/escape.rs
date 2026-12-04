@@ -20,6 +20,12 @@ impl PdfCraftApp {
     /// Escape's fork steps (see the module docs), before upstream's own. Returns whether one was
     /// taken, so the press does nothing else.
     pub(crate) fn escape_step(&mut self, ctx: &egui::Context) -> bool {
+        // The update dialog (UPD.1) is dismissed: an offer is postponed, as its own Escape did.
+        if self.updates.open {
+            self.updates.escape = true;
+            ctx.request_repaint();
+            return true;
+        }
         // The Overlay wizard under the pointer keeps the press for itself.
         let wizard = ctx.pointer_hover_pos().and_then(|p| ctx.layer_id_at(p)).is_some_and(|l| l.id == crate::overlay_ui::wizard_id());
         if wizard || self.combine_tab.preview.is_some() {

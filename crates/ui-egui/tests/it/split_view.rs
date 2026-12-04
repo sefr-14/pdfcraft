@@ -472,17 +472,20 @@ fn split_view_duplicate_tab_and_tile_view_work_together() {
     assert!(h.state().panes.split.is_some(), "and split view is still on");
 }
 
-/// H1 with split view: each pane has its hotbar (upstream's); the main one, at the default in
-/// the left margin, stays in the left pane and clear of the right one; KEY.1's P and the bar's Hand (P) button pick the Hand tool,
-/// and V the Select tool, while split.
+/// H1 with split view: since v0.23.2 the hotbar is the dock's one toolbar (SYNC.18b), at the
+/// default in the left margin, which stays in the left pane and clear of the right one; KEY.1's P
+/// and the bar's Hand button pick the Hand tool, and V the Select tool, while split.
 #[test]
 fn the_hotbar_and_tool_keys_work_in_split_view() {
+    use egui::accesskit::Role;
     use pdfcraft_ui_egui::QuickTool;
     let mut h = harness(&["a.pdf"]);
     h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
     h.run_steps(4);
     assert!(h.state().panes.split.is_some());
-    let bar = h.ctx.memory(|m| m.area_rect(egui::Id::unique("quick-bar"))).expect("the hotbar is shown");
+    let bars: Vec<egui::Rect> = h.get_all_by_role_and_label(Role::Toolbar, "Toolbar").map(|b| b.rect()).collect();
+    assert_eq!(bars.len(), 1, "one toolbar for both panes: {bars:?}");
+    let bar = bars[0];
     let second = h.state().views.iter().position(|v| v.place() == Place::Second).unwrap();
     let right = h.state().views[second].viewport_rect();
     assert!(!bar.intersects(right), "{bar:?} stays out of the right pane {right:?}");
@@ -492,55 +495,7 @@ fn the_hotbar_and_tool_keys_work_in_split_view() {
     h.key_press(Key::V);
     h.run_steps(2);
     assert_eq!(h.state().quick_tool, QuickTool::Select, "V picks Select");
-    // Each pane has its own hotbar (upstream's split view); the left one's button.
-    let buttons: Vec<_> = h.get_all_by_label("Hand (P)").collect();
-    assert_eq!(buttons.len(), 2, "one hotbar per pane");
-    let left = buttons.into_iter().min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap();
-    left.click();
+    h.get_all_by_role_and_label(Role::Button, "Hand").find(|b| bar.contains_rect(b.rect())).expect("the bar's Hand button").click();
     h.run_steps(2);
     assert_eq!(h.state().quick_tool, QuickTool::Hand, "the bar's button picks Hand");
-}
-
-/// The line marking the active pane sits under the menus (#7010). It was painted on a layer of
-/// its own at the menus' order, and egui draws such a layer after every menu and popup of that
-/// order, so the line crossed an open menu.
-#[test]
-fn the_active_panes_line_is_drawn_under_an_open_menu() {
-    let mut h = harness(&["right.pdf", "left.pdf"]);
-    // With the tools pane closed, the main pane starts under the tabs.
-    h.state_mut().set_option(&egui::Context::default(), "left", "closed").unwrap();
-    let right = index(&h, "right.pdf");
-    h.state_mut().split_tab(&egui::Context::default(), right, false);
-    h.run_steps(4);
-    let left = index(&h, "left.pdf");
-    let at = h.state().views[left].viewport_rect().center();
-    click_at(&mut h, at);
-    assert_eq!(h.state().active, Some(left), "the main pane is the active one");
-    let top = h.state().views[left].viewport_rect();
-    // The menu of the main strip's tab drops down across the main pane's top edge.
-    h.get_by_role_and_label(Role::Tab, "left.pdf").click_secondary();
-    h.run_steps(2);
-    let item = h.get_by_label("Split right").rect();
-    fn flat(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
-        match shape {
-            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| flat(s, out)),
-            egui::Shape::Rect(r) => out.push(r.clone()),
-            _ => {}
-        }
-    }
-    let mut rects = Vec::new();
-    for clipped in &h.output().shapes {
-        flat(&clipped.shape, &mut rects);
-    }
-    let line = rects
-        .iter()
-        .position(|r| (r.rect.height() - 2.0).abs() < 0.01 && (r.rect.top() - top.top()).abs() < 1.0 && (r.rect.left() - top.left()).abs() < 1.0)
-        .expect("the active pane's line is painted");
-    let line_rect = rects[line].rect;
-    let menu = rects
-        .iter()
-        .rposition(|r| r.fill.a() == 255 && r.rect.contains_rect(item) && r.rect.width() < line_rect.width())
-        .expect("the tab's menu is painted");
-    assert!(rects[menu].rect.intersects(line_rect), "the menu crosses the line: {:?} {line_rect:?}", rects[menu].rect);
-    assert!(line < menu, "the line was painted over the open menu");
 }

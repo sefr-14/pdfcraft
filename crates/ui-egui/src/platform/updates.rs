@@ -111,6 +111,12 @@ pub(crate) struct Updates {
     /// SYNC.18b: the quit is asking the save questions (the close guard): when the guard ends
     /// without the window closing, the quit was cancelled.
     pub(crate) quit_asked: bool,
+    /// SYNC.18b: the staged update was handed to the installer (once: the app's own close of the
+    /// window and the window's close confirmation both reach [`PdfCraftApp::hand_off_update`]).
+    pub(crate) handed_off: bool,
+    /// SYNC.18b: Escape (upstream's Cancel intent, which the dialog's egui modal no longer sees)
+    /// dismisses the dialog on its next pass.
+    pub(crate) escape: bool,
 }
 
 /// The current time (through `web_time`, which works on the web too).
@@ -336,7 +342,11 @@ impl PdfCraftApp {
 
     /// Called as the app quits: hand a staged update to the installer.
     pub(crate) fn hand_off_update(&mut self) {
+        if self.updates.handed_off {
+            return;
+        }
         if let (Stage::Quitting(prepared), Some(installer)) = (&self.updates.stage, &self.update_installer) {
+            self.updates.handed_off = true;
             installer.hand_off(prepared);
             log::info!("update {} staged; it installs after PDF Overlay closes", prepared.distribution_version);
         }
@@ -516,7 +526,7 @@ pub(crate) fn dialog(app: &mut PdfCraftApp, ctx: &egui::Context) {
         });
     });
     app.updates.interval = interval;
-    if modal.should_close() && pick.is_none() {
+    if (modal.should_close() || std::mem::take(&mut app.updates.escape)) && pick.is_none() {
         // Dismissing an offer postpones it for the selected interval; it never installs.
         pick = Some(match &app.updates.stage {
             Stage::Checked(Ok(Check::Available(o))) => Pick::Later(o.seq),

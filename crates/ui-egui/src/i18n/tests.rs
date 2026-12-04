@@ -696,19 +696,6 @@ fn properties_stale_notice_is_in_translation_scan() {
     assert!(ui_literals().contains("The document changed. Reopen Document Properties to edit the current version."));
 }
 
-/// A report, not a check: the notifications pasting an image and pinning a tool show, in each
-/// language that has no translation for them yet (they show in English).
-#[test]
-fn image_paste_and_home_notifications_are_translated() {
-    for language in Lang::all().filter(|l| *l != Lang::EN) {
-        for source in ["Search…", "Image pasted", "No image on clipboard to paste", "Pinned {tool} to Home", "Unpinned {tool} from Home"] {
-            if !has(language, source) {
-                println!("{}: no translation for {source:?} (shows in English)", language.code());
-            }
-        }
-    }
-}
-
 // This fork (sefr-14/pdfcraft, SYNC.16): PDF Overlay's rows over craft-i18n's, which `build.rs`
 // merges into each locale's app catalog: the overlay file's rows first, then craft-i18n's
 // "PdfCraft" rows with the name written "PDF Overlay", then craft-i18n's.

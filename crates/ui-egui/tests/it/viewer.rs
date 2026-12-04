@@ -1398,14 +1398,14 @@ fn the_window_title_marks_unsaved_changes_until_saved() {
     let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![dir.0.join("b.pdf")])]));
     let mut h = harness_on(files, &Written::default());
     h.run_steps(2);
-    assert_eq!(h.state().window_title, "b.pdf — PdfCraft");
+    assert_eq!(h.state().window_title, "b.pdf — PDF Overlay");
     {
         let s = h.state_mut();
         let id = s.views[s.active.unwrap()].id;
         s.session.apply(id, Edit::SetInfo { key: "Subject".into(), value: "Budget".into() }).unwrap();
     }
     h.run_steps(2);
-    assert_eq!(h.state().window_title, "b.pdf • — PdfCraft", "unsaved changes (#3640)");
+    assert_eq!(h.state().window_title, "b.pdf • — PDF Overlay", "unsaved changes (#3640)");
     assert!(h.execute("file.save"));
     h.run_steps(2);
     let s = h.state();
@@ -3031,7 +3031,8 @@ fn rulers_toggle_reserves_space_and_reports_state() {
 
     let initial = crate::control::ok(&mut h, &tx, "ui.state", json!({}));
     assert_eq!(initial["rulers"], false);
-    assert_eq!(initial["active"]["rulers"], false);
+    // This fork (OV11): the active PDF's rulers, with their unit.
+    assert_eq!(initial["active"]["rulers"]["shown"], false);
     let before = h.state().views[0].viewport_rect();
 
     // Toggle rulers on: state reports it and page viewport shrinks by RULER_THICKNESS on top and left.
@@ -3039,7 +3040,8 @@ fn rulers_toggle_reserves_space_and_reports_state() {
     h.run_steps(3);
     let shown = crate::control::ok(&mut h, &tx, "ui.state", json!({}));
     assert_eq!(shown["rulers"], true);
-    assert_eq!(shown["active"]["rulers"], true);
+    // This fork (OV11): the active PDF's rulers, with their unit.
+    assert_eq!(shown["active"]["rulers"]["shown"], true);
     let after = h.state().views[0].viewport_rect();
     assert!((after.min.x - before.min.x - RULER_THICKNESS).abs() < 0.5, "left edge reserved: before={before:?} after={after:?}");
     assert!((after.min.y - before.min.y - RULER_THICKNESS).abs() < 0.5, "top edge reserved: before={before:?} after={after:?}");
@@ -3055,7 +3057,8 @@ fn rulers_toggle_reserves_space_and_reports_state() {
     h.run_steps(3);
     let hidden = crate::control::ok(&mut h, &tx, "ui.state", json!({}));
     assert_eq!(hidden["rulers"], false);
-    assert_eq!(hidden["active"]["rulers"], false);
+    // This fork (OV11): the active PDF's rulers, with their unit.
+    assert_eq!(hidden["active"]["rulers"]["shown"], false);
     let restored = h.state().views[0].viewport_rect();
     assert!((restored.min.x - before.min.x).abs() < 0.5 && (restored.min.y - before.min.y).abs() < 0.5);
     assert!((restored.width() - before.width()).abs() < 0.5 && (restored.height() - before.height()).abs() < 0.5);
