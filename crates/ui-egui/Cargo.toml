@@ -62,7 +62,7 @@ unicode-bidi = "0.3"
 skrifa = "0.44"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# This fork: Help ▸ Check for updates is its own updater (UPD.1; craft-update stays out, SYNC.13). The file
+# This fork: Help ▸ Check for updates is its own updater (UPD.1; upstream's self-updater stays out, SYNC.13). The file
 # service and the save flow (`dialogs`) sit on rfd's blocking panels and threads, so they are native too; the web saves through the
 # platform's BrowserFiles (`editing/save.rs`).
 craft = { workspace = true, features = ["platform-clipboard-system", "dialogs"] }
