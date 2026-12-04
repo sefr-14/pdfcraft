@@ -238,8 +238,9 @@ pub(crate) fn paint(
 }
 
 /// Backspace with a guide selected (and no text field taking the keys): delete it. The key is
-/// consumed. Delete goes through the Delete command (`commands.rs`), which does the same.
-pub(crate) fn backspace(ctx: &egui::Context, view: &mut DocView, prefs: &mut DocPrefs, id: DocId) {
+/// consumed. Delete goes through the Delete command (`commands.rs`), which does the same. Only
+/// while the pages take keys (`PageKeysFree`: no dialog, palette, menu or popup over them).
+pub(crate) fn backspace(ctx: &egui::Context, view: &mut DocView, prefs: &mut DocPrefs, id: DocId, _free: crate::app::PageKeysFree) {
     let Some(guide) = view.guides.selected else { return };
     // A text field keeps its keys (the page canvas holding the keyboard doesn't count).
     if craft::ui::runtime::focus::focused_rec(ctx).is_some_and(|rec| craft::ui::runtime::focus::takes_letters(&rec.stop.keys)) {

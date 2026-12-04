@@ -120,6 +120,9 @@ mod rulers_tests;
 mod logic_pass_tests;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
+mod page_input_guard_tests;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tool_keys_tests;
 
 mod app;

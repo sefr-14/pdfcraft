@@ -159,7 +159,12 @@ impl PdfCraftApp {
                 self.select_combine_rows(&rows);
             }
             crate::menus::DELETE if self.combine_showing() => self.combine_apply(crate::combine_ui::RowAction::Remove),
-            crate::menus::DELETE if !self.covers_pages() => {
+            // This fork (SYNC.18b21): the Delete key acts on the pages only while they take keys
+            // (`page_keys_free`): with a menu or popup open it was deleting the selected guide or
+            // comments underneath. Edit ▸ Delete itself still runs.
+            crate::menus::DELETE
+                if !self.covers_pages() && (fired.source != craft::ui::runtime::commands::FireSource::Key || self.page_keys_free(ctx).is_some()) =>
+            {
                 if let Some(i) = active {
                     let organize = self.views[i].organize;
                     if organize {

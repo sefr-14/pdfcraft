@@ -584,3 +584,54 @@ fn guides_are_drawn_with_page_gaps_on_and_off() {
         assert!(drawn, "page gaps {gaps}: the guide is drawn");
     }
 }
+
+/// SYNC.18b21: Backspace and Delete remove the selected guide only while the pages take keys
+/// (`PdfCraftApp::page_keys_free`): not under the palette, nor with a menu open; once they close,
+/// they do. Before, an open menu let both through (Backspace as the guides' own key and as a
+/// chord of Edit ▸ Delete).
+#[test]
+fn guides_keys_wait_for_what_covers_the_pages() {
+    let file = plans("guide-keys.pdf");
+    let bytes = file.1.clone();
+    let mut h = harness(1600.0, move |app| open(app, &file));
+    let id = h.state().views[0].id;
+    let x = h.state_mut().doc_prefs.add_guide(id, 0, Axis::X, 120.0).unwrap();
+    h.state_mut().quick_tool = QuickTool::Hand;
+    h.run_steps(4);
+    let p = on_page(&h, 0, 0, 120.0, 220.0);
+    click(&mut h, p);
+    assert_eq!(h.state().views[0].guides.selected, Some(x));
+
+    h.state_mut().palette_open = true;
+    h.run_steps(3);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    assert_eq!(guides_of(&h, 0, 0).x, vec![120.0], "the palette has the keys");
+    h.state_mut().palette_open = false;
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].guides.selected, Some(x));
+
+    // With a menu open: Delete (Edit ▸ Delete's key) and Backspace (which also closes the menu).
+    let menu = |h: &mut Harness<'static, PdfCraftApp>| {
+        h.get_by(|n| n.role() == egui::accesskit::Role::MenuItem && n.label().as_deref() == Some("View")).click();
+        h.run_steps(2);
+        assert!(h.query_by_role(egui::accesskit::Role::Menu).is_some(), "the menu is open");
+    };
+    for key in [egui::Key::Delete, egui::Key::Backspace] {
+        menu(&mut h);
+        h.key_press(key);
+        h.run_steps(2);
+        assert_eq!(guides_of(&h, 0, 0).x, vec![120.0], "{key:?}: an open menu has the keys");
+        if h.query_by_role(egui::accesskit::Role::Menu).is_some() {
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+        }
+        assert!(h.query_by_role(egui::accesskit::Role::Menu).is_none());
+    }
+
+    assert_eq!(h.state().views[0].guides.selected, Some(x));
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    assert_eq!(guides_of(&h, 0, 0).x, Vec::<f64>::new(), "with nothing over the pages it goes");
+    untouched(&mut h, id, &bytes);
+}

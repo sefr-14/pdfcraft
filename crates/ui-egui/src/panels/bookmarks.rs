@@ -197,6 +197,12 @@ impl PdfCraftApp {
     pub fn bookmark_drag_active(&self, ctx: &egui::Context) -> bool {
         self.active_ids().is_some_and(|(_, id)| dragging(ctx, id))
     }
+
+    /// This fork (BOOKMARK.DND.1): the line the active document's panel drew in its last pass for a
+    /// drop after an open group's subtree, from its start to its end (`AfterOpen`; tests).
+    pub fn bookmark_after_open_mark(&self, ctx: &egui::Context) -> Option<[egui::Pos2; 2]> {
+        self.active_ids().and_then(|(_, id)| ctx.data(|d| d.get_temp(list_id(id).with("after-open-mark"))))
+    }
 }
 
 /// Asks the bookmark list of `doc` to open the rename editor on the bookmark at `path`.
@@ -460,7 +466,18 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     // craft's tree shows a drop into the row; such a drop adds the last child (`drop_place`).
     let pointer = ui.input(|i| i.pointer.latest_pos());
     let mut into: Option<Vec<usize>> = None;
+    // This fork (BOOKMARK.DND.1): below an open group's middle the drop goes after everything
+    // under it, at the group's level, where craft's tree would make it the first child. The rows'
+    // places come from the pass before (the list tests a spot before it shows its rows); craft's
+    // spot there is refused, so it shows no mark and takes no drop, and the panel draws and
+    // takes this one instead (`AfterOpen`).
+    let (after_open, rtl) = AfterOpen::under(ui, list_id, &rows, pointer, &dragged);
+    let list = list.accepts(AfterOpen::refusal(after_open.as_ref()));
+    let mut shown_places: Places = Vec::new();
+    let mut shown_rtl = rtl;
     let out = list.show_items(ui, &rows, &mut |path, icx| {
+        shown_places.push((path.clone(), icx.rect));
+        shown_rtl = icx.env.direction().is_rtl();
         let Some(item) = item_at(outline, path) else { return ListRow::new("") };
         if drag_on && icx.row.pointer_over {
             if !item.children.is_empty() && !open(path) && !dragged.iter().any(|d| path.starts_with(d)) {
@@ -493,6 +510,14 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     if held != before {
         view.bookmarks.set_selection(held, stamp);
     }
+    AfterOpen::keep_places(ui, list_id, (editable && !searching && !partial).then_some((shown_places, shown_rtl)));
+    result.bookmark = after_open_step(ui, list_id, after_open.as_ref(), |after| BmAction::MoveTo {
+        doc: id,
+        paths: dragged.clone(),
+        parent: after.parent.clone(),
+        index: after.index,
+        stamp: drag_stamp,
+    });
     // This fork (BOOKMARK.DND.1): a closed bookmark the drag rests on opens after a moment, in the
     // panel only (nothing is written to the document), so the drag can go under what it holds.
     // The wait starts again when the pointer moves to another row or off the rows, and ends with
@@ -707,6 +732,124 @@ const HOVER_OPENS_AFTER: f64 = 0.7;
 /// is while dragging: see `Rows::has_children`).
 const INTO_EDGE: f32 = 0.25;
 
+/// This fork (BOOKMARK.DND.1): the drop after an open group's subtree (`after`, if the pointer is
+/// there): on release the move `drop` makes of it; otherwise its mark, drawn as craft draws its own
+/// (the drop-mark rule on the drag layer, over a band of the panel's colour), and kept for tests.
+fn after_open_step(ui: &egui::Ui, list_id: egui::Id, after: Option<&AfterOpen>, drop: impl FnOnce(&AfterOpen) -> BmAction) -> Option<BmAction> {
+    let mark_key = list_id.with("after-open-mark");
+    ui.data_mut(|d| d.remove::<[egui::Pos2; 2]>(mark_key));
+    let after = after?;
+    if ui.input(|i| i.pointer.primary_released()) {
+        return Some(drop(after));
+    }
+    let ppp = ui.ctx().pixels_per_point();
+    let (line, halo, panel) = craft::ui::style::StyleCx::with_root(ui.ctx(), |s| {
+        let look = s.rule(craft::ui::style::RuleKind::DropMark);
+        let thin = s.rule(craft::ui::style::RuleKind::Divider).width.points(ppp);
+        ((look.color, look.width.points(ppp)), thin, s.surface(craft::ui::style::SurfaceKind::Panel).fill)
+    });
+    ui.data_mut(|d| d.insert_temp(mark_key, [after.from, after.to]));
+    let painter = craft::ui::contract::ghost::painter(ui.ctx());
+    let band = |half: f32| egui::Rect::from_two_pos(after.from, after.to).expand(half);
+    painter.rect_filled(band(line.1 / 2.0 + halo), egui::CornerRadius::ZERO, panel);
+    painter.rect_filled(band(line.1 / 2.0), egui::CornerRadius::ZERO, line.0);
+    ui.ctx().request_repaint();
+    None
+}
+
+/// This fork (BOOKMARK.DND.1): a drag over the bottom of an open group whose bookmarks show:
+/// the dragged bookmarks go after the group and everything under it, at the group's level, and
+/// the mark is the line under the last row of that subtree, indented to the group's depth.
+#[derive(Clone, Debug, PartialEq)]
+struct AfterOpen {
+    /// The open group, and its row in the display order.
+    group: Vec<usize>,
+    row: usize,
+    /// Where the dragged bookmarks land: the group's parent, after the group.
+    parent: Vec<usize>,
+    index: usize,
+    /// The mark, from its start to its end.
+    from: egui::Pos2,
+    to: egui::Pos2,
+}
+
+/// This fork (BOOKMARK.DND.1): where each row of the bookmark list was shown, in order.
+type Places = Vec<(Vec<usize>, egui::Rect)>;
+
+impl AfterOpen {
+    /// The list's test of a spot for its own drag: craft's first-child spot of the open group
+    /// `after` is over is refused, so craft shows no mark there and takes no drop.
+    fn refusal(after: Option<&Self>) -> impl Fn(&craft::ui::contract::ListDrag<Vec<usize>>, Option<&Vec<usize>>, usize) -> bool + 'static {
+        let refused = after.map(|a| (a.group.clone(), a.row));
+        move |_, over, insert| !refused.as_ref().is_some_and(|(group, row)| over == Some(group) && insert == row.saturating_add(1))
+    }
+
+    /// The place under `pointer` while this list's own drag may move bookmarks (`rows.1`), from
+    /// where the rows were shown the pass before (`keep_places`), and the layout's direction.
+    fn under(ui: &egui::Ui, list_id: egui::Id, rows: &Rows<'_>, pointer: Option<egui::Pos2>, dragged: &[Vec<usize>]) -> (Option<Self>, bool) {
+        let places: Places = ui.data(|d| d.get_temp(list_id.with("row-places"))).unwrap_or_default();
+        let rtl: bool = ui.data(|d| d.get_temp(list_id.with("row-rtl"))).unwrap_or(false);
+        if !rows.1 {
+            return (None, rtl);
+        }
+        let step = craft::ui::style::StyleCx::with_root(ui.ctx(), |s| s.control().icon);
+        (pointer.and_then(|p| Self::at(&rows.0, &places, p, dragged, (step, rtl))), rtl)
+    }
+
+    /// Keep where the rows were shown this pass, and the layout's direction, for the next pass's
+    /// `under`; `None` (no drag can move bookmarks) forgets them.
+    fn keep_places(ui: &egui::Ui, list_id: egui::Id, shown: Option<(Places, bool)>) {
+        let (places, rtl) = (list_id.with("row-places"), list_id.with("row-rtl"));
+        ui.data_mut(|d| match shown {
+            Some((shown, shown_rtl)) => {
+                d.insert_temp(places, shown);
+                d.insert_temp(rtl, shown_rtl);
+            }
+            None => d.remove::<Places>(places),
+        });
+    }
+
+    /// The place under `pointer`, from the rows and where each was shown (`places`), when it is
+    /// the bottom of an open group whose bookmarks show and that isn't among the `dragged` ones
+    /// (none: no drag) or inside one. `step` is the tree's indent per level, from the start of the row on the side
+    /// the layout starts from (`rtl`: the right), as craft's tree indents its own mark.
+    fn at(
+        rows: &[Row<'_>],
+        places: &[(Vec<usize>, egui::Rect)],
+        pointer: egui::Pos2,
+        dragged: &[Vec<usize>],
+        (step, rtl): (f32, bool),
+    ) -> Option<Self> {
+        // The last place a row was shown at: the list lays its rows out before it shows them.
+        let place = |path: &[usize]| places.iter().rev().find(|(p, _)| p.as_slice() == path).map(|(_, r)| *r);
+        let (row, at) = rows.iter().enumerate().find_map(|(i, r)| place(&r.path).filter(|rect| rect.contains(pointer)).map(|rect| (i, rect)))?;
+        let group = rows.get(row)?;
+        let inside = |r: &Row<'_>| r.path.len() > group.path.len() && r.path.starts_with(&group.path);
+        if group.item.children.is_empty() || !group.open || !rows.get(row + 1).is_some_and(inside) {
+            return None;
+        }
+        if dragged.is_empty() || dragged.iter().any(|d| group.path.starts_with(d)) || at.height() <= 0.0 {
+            return None;
+        }
+        if (pointer.y - at.min.y) / at.height() < 1.0 - INTO_EDGE {
+            return None;
+        }
+        let last = rows.iter().skip(row + 1).take_while(|r| inside(r)).last()?;
+        let end = place(&last.path)?;
+        let (index, parent) = group.path.split_last()?;
+        let reach = parent.len() as f32 * step;
+        let (left, right) = if rtl { (at.min.x, at.max.x - reach) } else { (at.min.x + reach, at.max.x) };
+        Some(AfterOpen {
+            group: group.path.clone(),
+            row,
+            parent: parent.to_vec(),
+            index: index.saturating_add(1),
+            from: egui::pos2(left, end.max.y),
+            to: egui::pos2(right, end.max.y),
+        })
+    }
+}
+
 /// This fork (BOOKMARK.DND.1): where a drop the list reports lands in the outline: the parent
 /// and the place in its list as it is now (past the end appends). `rows` is the display order
 /// the list was shown in; `moved.to` counts in it once `moved.keys` are taken out.
@@ -732,7 +875,7 @@ fn drop_place(rows: &[Row<'_>], moved: &ReorderMove<Vec<usize>>, into: Option<&[
 
 #[cfg(test)]
 mod drop_places {
-    use super::{Row, drop_place};
+    use super::{AfterOpen, Places, Row, drop_place};
     use craft::ui::contract::ReorderMove;
     use pdfcraft_render::OutlineItem;
 
@@ -809,5 +952,55 @@ mod drop_places {
         assert_eq!(drop_place(&shown, &mv(&[&[2]], 3, Some(&[1])), Some(&[1])), Some((vec![1], usize::MAX)));
         // A middle under the pointer that isn't the drop's parent changes nothing.
         assert_eq!(drop_place(&shown, &mv(&[&[2]], 1, Some(&[0])), Some(&[1])), Some((vec![0], 0)));
+    }
+
+    /// `[0] [0,0] [0,1] [1]`, every row 10 high from y = 0 and 100 wide, `[0]` a group.
+    fn shown<'a>(group: &'a OutlineItem, leaf: &'a OutlineItem, open: bool) -> (Vec<Row<'a>>, Places) {
+        let paths: Vec<Vec<usize>> = if open { vec![vec![0], vec![0, 0], vec![0, 1], vec![1]] } else { vec![vec![0], vec![1]] };
+        let rows = paths.iter().map(|p| Row { path: p.clone(), item: if p == &[0] { group } else { leaf }, open: open && p == &[0] }).collect();
+        let places = paths
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.clone(), egui::Rect::from_min_size(egui::pos2(0.0, i as f32 * 10.0), egui::vec2(100.0, 10.0))))
+            .collect();
+        (rows, places)
+    }
+
+    fn group() -> OutlineItem {
+        OutlineItem { children: vec![bookmark(), bookmark()], ..bookmark() }
+    }
+
+    #[test]
+    fn the_bottom_of_an_open_group_is_after_its_subtree_at_its_level() {
+        let (g, b) = (group(), bookmark());
+        let (rows, places) = shown(&g, &b, true);
+        let after = AfterOpen::at(&rows, &places, egui::pos2(50.0, 9.0), &[vec![1]], (16.0, false)).unwrap();
+        assert_eq!((after.group.clone(), after.row, after.parent.clone(), after.index), (vec![0], 0, vec![], 1));
+        assert_eq!((after.from, after.to), (egui::pos2(0.0, 30.0), egui::pos2(100.0, 30.0)), "under [0,1]");
+        let rtl = AfterOpen::at(&rows, &places, egui::pos2(50.0, 9.0), &[vec![1]], (16.0, true)).unwrap();
+        assert_eq!((rtl.from, rtl.to), (after.from, after.to), "the top level has no indent either way");
+        // Its middle and top, its children, a closed group, and a group dragged itself are not.
+        for y in [5.0, 1.0, 15.0, 29.0, 35.0] {
+            assert_eq!(AfterOpen::at(&rows, &places, egui::pos2(50.0, y), &[vec![1]], (16.0, false)), None, "{y}");
+        }
+        assert_eq!(AfterOpen::at(&rows, &places, egui::pos2(50.0, 9.0), &[vec![0]], (16.0, false)), None);
+        let (closed, places) = shown(&g, &b, false);
+        assert_eq!(AfterOpen::at(&closed, &places, egui::pos2(50.0, 9.0), &[vec![1]], (16.0, false)), None);
+    }
+
+    #[test]
+    fn one_level_down_the_line_is_indented_from_the_side_the_layout_starts() {
+        let (g, b, inner) = (group(), bookmark(), group());
+        let (mut rows, mut places) = shown(&g, &b, true);
+        // The group one level down: [0] [0,0]+ [0,0,0] [1].
+        rows[1].item = &inner;
+        rows[1].open = true;
+        rows[2].path = vec![0, 0, 0];
+        places[2].0 = vec![0, 0, 0];
+        let ltr = AfterOpen::at(&rows, &places, egui::pos2(50.0, 19.0), &[vec![1]], (16.0, false)).unwrap();
+        assert_eq!((ltr.parent.clone(), ltr.index), (vec![0], 1));
+        assert_eq!((ltr.from, ltr.to), (egui::pos2(16.0, 30.0), egui::pos2(100.0, 30.0)));
+        let rtl = AfterOpen::at(&rows, &places, egui::pos2(50.0, 19.0), &[vec![1]], (16.0, true)).unwrap();
+        assert_eq!((rtl.from, rtl.to), (egui::pos2(0.0, 30.0), egui::pos2(84.0, 30.0)));
     }
 }

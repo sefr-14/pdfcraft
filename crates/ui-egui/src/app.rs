@@ -665,6 +665,16 @@ impl PdfCraftApp {
         self.modal_open() || self.prompts.full_screen.is_some() || self.updates.open || (self.palette_open || self.ocr_verify.open) && shown
     }
 
+    /// This fork (SYNC.18b21): whether the pages may take a page key this pass: nothing covers them
+    /// (`covers_pages`: a dialog, a prompt, the palette, OCR Verify) and no menu or popup is open or
+    /// holds the keys. Every page key the app reads itself, outside craft's command runtime, asks
+    /// this first, or takes the proof it gives (`tool_keys`, the guides' Backspace);
+    /// `page_input_guard_tests` enforces that.
+    pub(crate) fn page_keys_free(&self, ctx: &egui::Context) -> Option<PageKeysFree> {
+        let free = !self.covers_pages() && !craft_menu::bar::is_open(ctx) && !craft_menu::bar::is_focused(ctx) && !egui::Popup::is_any_open(ctx);
+        free.then_some(PageKeysFree(()))
+    }
+
     /// A dialog or prompt is open over the window: the keyboard is its own, and nothing may act
     /// on the document underneath it. The full-screen prompt covers the pages (`covers_pages`)
     /// while leaving the menus on, as production's `pending_full_screen` did.
@@ -1039,3 +1049,8 @@ impl PdfCraftApp {
         }
     }
 }
+
+/// This fork (SYNC.18b21): proof that the pages may take a page key this pass, made only by
+/// [`PdfCraftApp::page_keys_free`]. A function that reads raw keys for the pages takes it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PageKeysFree(());

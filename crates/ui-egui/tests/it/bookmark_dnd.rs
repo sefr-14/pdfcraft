@@ -514,3 +514,58 @@ fn the_wait_to_open_starts_again_off_the_row_after_the_drag_and_after_another_do
     h.key_press(Key::Escape);
     h.run_steps(2);
 }
+
+/// The drop after an open group's subtree (refused to craft's tree, drawn and taken by the panel):
+/// the line drawn is where the bookmarks land, under the subtree's last row and from the group's
+/// own indent; craft's first-child mark is never what happens; Escape gives it up; a child of the
+/// group can leave it this way; and a dragged group shows no such place after itself.
+#[test]
+fn the_mark_after_an_open_group_is_where_the_drop_lands() {
+    let mut h = harness(NESTED);
+    let before = undo_label(&h);
+    let at = aim(&h, "A", On::After);
+    drag_to(&mut h, "C", at);
+    let [from, to] = h.state().bookmark_after_open_mark(&h.ctx).expect("the line after A's subtree");
+    let (a, a2) = (row(&h, "A"), row(&h, "a2"));
+    assert_eq!((from.y, to.y), (a2.bottom(), a2.bottom()), "under a2, the last row under A");
+    assert_eq!((from.x, to.x), (a.left(), a.right()), "at A's level (the top, no indent), across the row");
+    // Escape gives it up: nothing drawn, nothing moved.
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().bookmark_after_open_mark(&h.ctx).is_none());
+    release(&mut h, at);
+    assert_eq!(outline(&h), "A[a1,a2],B,C");
+    assert_eq!(undo_label(&h), before);
+    // Let go on the line: where it showed.
+    drag(&mut h, "C", "A", On::After);
+    assert_eq!(outline(&h), "A[a1,a2],C,B");
+    assert!(h.state().bookmark_after_open_mark(&h.ctx).is_none(), "the line goes with the drag");
+    assert_eq!(undo_label(&h).as_deref(), Some("Move bookmarks"));
+    assert_eq!(selected(&h), [vec![1]]);
+    // A child leaves its group this way.
+    drag(&mut h, "a1", "A", On::After);
+    assert_eq!(outline(&h), "A[a2],a1,C,B");
+    // A group dragged over its own bottom has no place after itself: craft's tree refuses what is
+    // inside it, and the panel adds nothing.
+    let at = aim(&h, "A", On::After);
+    drag_to(&mut h, "A", at);
+    assert!(h.state().bookmark_after_open_mark(&h.ctx).is_none());
+    release(&mut h, at);
+    assert_eq!(outline(&h), "A[a2],a1,C,B");
+}
+
+/// One level down: after an open group inside another, the line is under that group's last row,
+/// indented to the group's level, and the drop lands there, between the group and its next sibling.
+#[test]
+fn after_an_open_group_one_level_down_is_at_that_level() {
+    const DEEP: &[(&[usize], &str, usize)] = &[(&[], "A", 0), (&[0], "a1", 1), (&[0, 0], "x", 2), (&[0], "a2", 2), (&[], "B", 1)];
+    let mut h = harness(DEEP);
+    let at = aim(&h, "a1", On::After);
+    drag_to(&mut h, "B", at);
+    let [from, to] = h.state().bookmark_after_open_mark(&h.ctx).expect("the line after a1's subtree");
+    let (a, x) = (row(&h, "A"), row(&h, "x"));
+    assert_eq!(from.y, x.bottom(), "under x, the last row under a1");
+    assert!(from.x > a.left() && to.x == a.right(), "indented one level: {from:?} {a:?}");
+    release(&mut h, at);
+    assert_eq!(outline(&h), "A[a1[x],B,a2]");
+}

@@ -97,12 +97,9 @@ impl PdfCraftApp {
         // Holding Space for a temporary Hand is upstream's canvas's own (its momentary tools).
         let (now, clicked) = ctx.input(|input| (input.time, input.pointer.any_pressed()));
         let Some(view) = self.views.get(i).map(|v| v.key) else { return };
-        let free = !self.covers_pages()
+        let free = self.page_keys_free(ctx).is_some()
             && !ctx.egui_wants_keyboard_input()
-            && self.views.get(i).is_some_and(|v| v.session.forms.focus.is_none())
-            && !craft_menu::bar::is_open(ctx)
-            && !craft_menu::bar::is_focused(ctx)
-            && !egui::Popup::is_any_open(ctx);
+            && self.views.get(i).is_some_and(|v| v.session.forms.focus.is_none());
         // A pair waiting too long, in another view, behind a dialog or a click, is dropped.
         if self.pending_keys.is_some_and(|p| now - p.at > SEQUENCE_TIMEOUT || p.view != view || !free || clicked) {
             self.pending_keys = None;
