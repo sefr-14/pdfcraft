@@ -116,27 +116,4 @@
 	A bookmark can't go inside itself	Un marcador no puede colocarse dentro de sí mismo
 	Clear the search to rearrange bookmarks	Borre la búsqueda para reorganizar los marcadores
 	The bookmarks changed, so nothing was moved. Select them again.	Los marcadores cambiaron, así que no se movió nada. Vuelva a seleccionarlos.
-	Move tab to new window	Mover pestaña a una ventana nueva
-	Merge all windows	Combinar todas las ventanas
-	Close window	Cerrar ventana
-	Move tab to window	Mover pestaña a la ventana
-	Window {n}	Ventana {n}
-	Move to New Window	Mover a una ventana nueva
-	Move to Window	Mover a la ventana
-	Keep all documents in one window	Mantener todos los documentos en una ventana
-	A new window could not be opened. Its tabs are back where they were.	No se pudo abrir una ventana nueva. Sus pestañas han vuelto a donde estaban.
-	A window stopped working ({m}). Its tabs are back where they were.	Una ventana dejó de funcionar ({m}). Sus pestañas han vuelto a donde estaban.
-	Only one window can be used here.	Aquí solo se puede usar una ventana.
-	Several windows aren't available on macOS yet.	Varias ventanas aún no están disponibles en macOS.
-	Turn off "Keep all documents in one window" in Preferences to use several windows.	Desactive «Mantener todos los documentos en una ventana» en Preferencias para usar varias ventanas.
-	Several windows are off while an assistive technology, such as a screen reader, is in use: it can't read the other windows yet.	Las ventanas adicionales están desactivadas mientras se usa una tecnología de asistencia, como un lector de pantalla: aún no puede leer las demás ventanas.
-	An assistive technology, such as a screen reader, is in use: every document is back in this window.	Se está usando una tecnología de asistencia, como un lector de pantalla: todos los documentos vuelven a estar en esta ventana.
-	On while an assistive technology, such as a screen reader, is in use. Your choice here applies again when it isn't.	Activado mientras se usa una tecnología de asistencia, como un lector de pantalla. Su elección vuelve a aplicarse cuando deje de usarse.
-	On because an assistive technology, such as a screen reader, has used PDF Overlay since it started. Your choice here applies again after PDF Overlay restarts without one.	Activado porque una tecnología de asistencia, como un lector de pantalla, ha usado PDF Overlay desde que se inició. Su elección vuelve a aplicarse cuando PDF Overlay se reinicie sin ella.
-	There is only one window.	Solo hay una ventana.
-	A window's only tab can't move to a new window.	La única pestaña de una ventana no se puede mover a una ventana nueva.
-	The tab is in that window already.	La pestaña ya está en esa ventana.
-	That window is closed.	Esa ventana está cerrada.
-	The first window keeps at least one tab.	La primera ventana conserva al menos una pestaña.
-	A dialog is open in another window.	Hay un cuadro de diálogo abierto en otra ventana.
-	Show it	Mostrarlo
+	The bookmarks were dragged in another document, so nothing was moved.	Los marcadores se arrastraron en otro documento, así que no se movió nada.

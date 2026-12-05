@@ -1,6 +1,6 @@
 //! `pdfcraft-cli mcp --automation-read-root DIR --automation-write-root DIR`, on the real binary:
 //! both spellings of the flags confine the server, and a malformed flag stops it instead of
-//! leaving it unconfined.
+//! leaving it unconfined. This fork (SYNC.18b21): so does a missing root.
 #![cfg(feature = "mcp")]
 
 use std::io::Write as _;
@@ -82,23 +82,72 @@ fn both_spellings_confine_the_server() {
     }
 }
 
+/// This fork (SYNC.18b21): a server with reads or writes unconfined does not start: no flags,
+/// one automation root alone, or one with `--root` (a root left out denies its access rather than
+/// falling back to `--root`, so it is still missing).
 #[test]
-fn a_root_left_out_grants_none_of_its_access() {
-    let base = folders("one");
-    let read_only = vec!["--automation-read-root".to_string(), s(&base.join("in"))];
-    let calls = [("doc_open", json!({"path": s(&base.join("in/a.pdf"))})), ("doc_save", json!({"doc": 1, "path": s(&base.join("out/x.pdf"))}))];
-    let (replies, _) = session(&read_only, &calls);
-    assert_eq!(replies[0]["result"]["isError"], false);
-    assert!(text(&replies[1]).contains("write authority is absent"), "{replies:?}");
-    assert!(!base.join("out/x.pdf").exists());
+fn a_server_without_both_roots_refuses_to_start() {
+    let base = folders("refused");
+    let (read, write, root) = (s(&base.join("in")), s(&base.join("out")), s(&base));
+    for (args, missing) in [
+        (vec![], "--automation-read-root and --automation-write-root"),
+        (vec!["--compact"], "--automation-read-root and --automation-write-root"),
+        (vec!["--automation-read-root", read.as_str()], "missing --automation-write-root)"),
+        (vec!["--automation-write-root", write.as_str()], "missing --automation-read-root)"),
+        (vec!["--automation-read-root", read.as_str(), "--root", root.as_str()], "missing --automation-write-root)"),
+    ] {
+        let err = fails(&args);
+        assert!(err.contains("mcp: refusing to start with files unconfined") && err.contains(missing), "{args:?}: {err}");
+        assert!(err.contains("--root <DIR> for both"), "the error says what to give: {err}");
+        assert!(!err.contains("MCP server on stdio"), "{err}");
+    }
 }
 
+/// `--root` alone confines both reads and writes, as before.
 #[test]
-fn no_flags_means_no_confinement() {
-    let base = folders("none");
-    let (replies, stderr) = session(&[], &[("doc_open", json!({"path": s(&base.join("outside/secret.pdf"))}))]);
-    assert_eq!(replies[0]["result"]["isError"], false);
-    assert!(!stderr.contains("confined"), "{stderr}");
+fn root_alone_confines_reads_and_writes() {
+    let base = folders("root");
+    let inside = base.join("in");
+    let calls = [
+        ("doc_open", json!({"path": s(&inside.join("a.pdf"))})),
+        ("doc_open", json!({"path": s(&base.join("outside/secret.pdf"))})),
+        ("doc_save", json!({"doc": 1, "path": s(&inside.join("copy.pdf"))})),
+        ("doc_save", json!({"doc": 1, "path": s(&base.join("outside/copy.pdf"))})),
+    ];
+    let (replies, _) = session(&["--root".into(), s(&inside)], &calls);
+    assert_eq!(replies[0]["result"]["isError"], false, "{replies:?}");
+    assert!(text(&replies[1]).contains("is outside the allowed directory"), "{replies:?}");
+    assert_eq!(replies[2]["result"]["isError"], false, "{replies:?}");
+    assert!(text(&replies[3]).contains("is outside the allowed directory"), "{replies:?}");
+    assert!(inside.join("copy.pdf").is_file() && !base.join("outside/copy.pdf").exists());
+}
+
+/// `..` and a link pointing out of a root reach nothing outside it, for reads and for writes.
+#[test]
+fn traversal_and_links_do_not_leave_the_roots() {
+    let base = folders("escape");
+    let read = |p: &str| ("doc_open", json!({"path": p}));
+    let up_read = format!("{}/../outside/secret.pdf", s(&base.join("in")));
+    let up_write = format!("{}/../outside/up.pdf", s(&base.join("out")));
+    let mut calls = vec![read(&s(&base.join("in/a.pdf"))), read(&up_read), ("doc_save", json!({"doc": 1, "path": up_write}))];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(base.join("outside/secret.pdf"), base.join("in/link.pdf")).unwrap();
+        std::os::unix::fs::symlink(base.join("outside"), base.join("out/away")).unwrap();
+        calls.push(read(&s(&base.join("in/link.pdf"))));
+        calls.push(("doc_save", json!({"doc": 1, "path": s(&base.join("out/away/linked.pdf"))})));
+    }
+    let (replies, _) = session(&flags("separate", &base), &calls);
+    assert_eq!(replies[0]["result"]["isError"], false, "{replies:?}");
+    assert!(text(&replies[1]).contains("outside the read root"), "{replies:?}");
+    assert!(text(&replies[2]).contains("outside the write root"), "{replies:?}");
+    assert!(!base.join("outside/up.pdf").exists());
+    #[cfg(unix)]
+    {
+        assert!(text(&replies[3]).contains("outside the read root"), "{replies:?}");
+        assert!(text(&replies[4]).contains("outside the write root"), "{replies:?}");
+        assert!(!base.join("outside/linked.pdf").exists());
+    }
 }
 
 fn fails(args: &[&str]) -> String {

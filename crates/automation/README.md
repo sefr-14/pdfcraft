@@ -121,7 +121,7 @@ or fill colour. Names, rectangles, rotations and captions require the single-fie
 
 ## MCP server
 
-**Opt-in only.** Nothing starts it automatically, and it opens no port. It runs while `pdfcraft-cli mcp [--root DIR]` runs, normally launched by an agent from its MCP configuration. It stops when stdin closes. The CLI's `mcp` Cargo feature (on by default) compiles it out entirely when disabled.
+**Opt-in only.** Nothing starts it automatically, and it opens no port. It runs while `pdfcraft-cli mcp --root DIR` (or with both `--automation-read-root DIR` and `--automation-write-root DIR`) runs; this fork's CLI refuses to start it with reads or writes unconfined (SYNC.18b21). It is normally launched by an agent from its MCP configuration. It stops when stdin closes. The CLI's `mcp` Cargo feature (on by default) compiles it out entirely when disabled.
 
 `pdfcraft-cli mcp --compact` (or `McpServer::with_compact(true)`) keeps `tools/list` short for agents with small context budgets. It lists only the core tools (`mcp::COMPACT_CORE_TOOLS`: open, info, save, close, render, text extract and find, combine, split, undo) plus the common command/inspection/preview tools and two meta tools: `tool_search` (optional `query` and `category`, the name prefix; or `name` for one tool's full `input_schema`) and `tool_call` (`name` and `arguments`, run through the same `Automation::call`). `tools/call` by name keeps working for every tool, and the server instructions mention the meta tools. Without the flag nothing changes.
 
@@ -312,9 +312,9 @@ with an error, and the annotation's own views, lighting and render modes are not
 
 ## Viewer navigation history
 
-A running PdfCraft instance launched with `--control FILE` exposes its per-tab history through
-`pdfcraft-cli ui --control FILE command id=view.previous_view` and
-`pdfcraft-cli ui --control FILE command id=view.next_view`. `commands` reports whether each action
+A running PdfCraft instance launched with `--control PORT` exposes its per-tab history through
+`pdfcraft-cli ui --control PORT --control-token-file FILE command id=view.previous_view` and
+`pdfcraft-cli ui --control PORT --control-token-file FILE command id=view.next_view`. `commands` reports whether each action
 is enabled for the active document. These are the same actions as the rail buttons, View → Page
 navigation, and Ctrl+[ / Ctrl+] (⌘[ / ⌘] on macOS).
 
@@ -325,29 +325,6 @@ behavior. Back/Forward
 returns to page tops, does not restore zoom, does not switch documents, and is not saved across
 restarts. Standalone engine/MCP sessions have no viewport, so they do not have a separate
 navigation-history tool; use the opt-in UI control channel to navigate the displayed document.
-
-## Windows (TAB.WINDOW.1, this fork)
-
-Several windows are a property of the running app, so they are driven through the opt-in UI
-control channel (`pdfcraft --control FILE`), not this tool table; standalone engine and MCP
-sessions have no windows. Windows are numbered from 1 (the first window), tabs from 0 within
-their window, as `ui.state` numbers them:
-
-- `pdfcraft-cli ui --control FILE windows`: every window, its tabs, active document and page,
-  zoom, whether a dialog shows in it, and how `screenshot` captures it; `available` says whether
-  tabs can move to other windows here, and `unavailable_reason` why not (the default "Keep all
-  documents in one window" preference, macOS, or a host without native windows).
-- `window.new window=W tab=T` (Move Tab to New Window), `window.move window=W tab=T to=N` (Move
-  Tab to Window), `window.merge` (Merge All Windows), `window.close window=W` (Close Window: a
-  document only that window shows asks first, see `state`'s `close_prompt`) and
-  `window.focus window=W`. They follow the Window menu's rules (the first window keeps a tab; a
-  window's only tab doesn't make a new window) and refuse with the reason; the reply comes once
-  the windows have changed.
-- `screenshot window=N` for a window other than the first returns the engine's render of the page
-  it shows, labelled `"source": "engine-render"`, `"native_window_capture": false`; only window 1
-  is captured natively.
-- `state`'s `last_file_dialog` names the window the last file dialog belonged to, and whether it
-  was parented to that native window.
 
 ## Fill & Sign text appearance
 

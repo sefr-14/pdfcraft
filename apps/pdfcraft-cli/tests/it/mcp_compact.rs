@@ -1,4 +1,5 @@
-//! `pdfcraft-cli mcp --compact`: the flag reaches the server, `--root` is still honoured, and plain `mcp` still lists every tool.
+//! `pdfcraft-cli mcp --compact`: the flag reaches the server, `--root` is still honoured, and `mcp` without `--compact` still lists every tool.
+//! (This fork, SYNC.18b21: every start gives a root, which the server now requires.)
 #![cfg(feature = "mcp")]
 
 use std::io::Write as _;
@@ -51,8 +52,8 @@ fn mcp_rejects_unknown_options_before_starting_the_server() {
 
 #[test]
 fn compact_flag_shortens_the_tool_list() {
-    let full = listed_tools(&[]);
-    let compact = listed_tools(&["--compact"]);
+    let full = listed_tools(&["--root", "."]);
+    let compact = listed_tools(&["--compact", "--root", "."]);
     assert_eq!(compact.len(), 17, "{compact:?}");
     assert!(compact.iter().any(|n| n == "tool_search") && compact.iter().any(|n| n == "tool_call"));
     assert!(compact.iter().all(|n| full.contains(n) || n == "tool_search" || n == "tool_call"));
@@ -80,9 +81,10 @@ fn compact_flag_keeps_the_root() {
         assert_eq!(reply["result"]["isError"], true, "{flags:?}: {reply}");
         assert!(text(&reply).contains("is outside the allowed directory"), "{flags:?}: {}", text(&reply));
     }
-    // Without a root the same call gets past that check (the file does not exist, so it fails for that reason instead).
-    let reply = session(&["--compact"], std::slice::from_ref(&open_outside)).remove(0);
-    assert_eq!(reply["result"]["isError"], true, "{reply}");
-    assert!(!text(&reply).contains("is outside the allowed directory"), "{}", text(&reply));
+    // This fork (SYNC.18b21): without a root the server does not start at all.
+    let out = Command::new(env!("CARGO_BIN_EXE_pdfcraft-cli")).args(["mcp", "--compact"]).stdin(Stdio::null()).output().expect("run CLI");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("refusing to start with files unconfined"));
     let _ = std::fs::remove_dir_all(&root);
 }

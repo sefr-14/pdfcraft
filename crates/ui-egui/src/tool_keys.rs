@@ -1,10 +1,11 @@
+// Modified by the PdfCraft Overlay fork (sefr-14/pdfcraft); changes are recorded in its Git history.
 //! The tool keys (this fork, KEY.1): plain letters that pick a tool, as engineering PDF tools
 //! have them. One key, or two typed one after the other (not held together):
 //!
 //! | Keys | Tool |
 //! |---|---|
 //! | V | Select |
-//! | P, or hold Space | Hand |
+//! | P (hold Space: upstream's momentary Hand) | Hand |
 //! | H | Highlight |
 //! | D, then I | Distance measurement |
 //! | D, then L | Draw a line |
@@ -93,30 +94,15 @@ pub(crate) fn dialog_rows() -> Vec<(String, String)> {
 impl PdfCraftApp {
     /// The tool keys and Space for Hand (see the module docs), for view `i`, from `logic`.
     pub(crate) fn tool_keys(&mut self, i: usize, ctx: &egui::Context) {
-        let (now, clicked, modified) = ctx.input(|input| (input.time, input.pointer.any_pressed(), !input.modifiers.is_none()));
-        let space = crate::page_keys::PageKeys::held(ctx, Key::Space);
-        if let Some(previous) = self.win.space_hand
-            && !space
-        {
-            self.win.space_hand = None;
-            if self.win.quick_tool == QuickTool::Hand {
-                self.win.quick_tool = previous;
-            }
-        }
-        let Some(view) = self.win.views.get(i).map(|v| v.key) else { return };
-        let free = self.dialog.is_none()
-            && !self.win.palette_open
+        // Holding Space for a temporary Hand is upstream's canvas's own (its momentary tools).
+        let (now, clicked) = ctx.input(|input| (input.time, input.pointer.any_pressed()));
+        let Some(view) = self.views.get(i).map(|v| v.key) else { return };
+        let free = self.page_keys_free(ctx).is_some()
             && !ctx.egui_wants_keyboard_input()
-            && self.win.views.get(i).is_some_and(|v| v.forms.focus.is_none())
-            && !craft_menu::bar::is_open(ctx)
-            && !craft_menu::bar::is_focused(ctx)
-            && !egui::Popup::is_any_open(ctx)
-            // Nor while something covers the pages (upstream's page keys, SYNC.17): the hotbar's
-            // tools window, a prompt, the OCR Verify screen.
-            && !self.win.page_keys.over();
+            && self.views.get(i).is_some_and(|v| v.session.forms.focus.is_none());
         // A pair waiting too long, in another view, behind a dialog or a click, is dropped.
-        if self.win.pending_keys.is_some_and(|p| now - p.at > SEQUENCE_TIMEOUT || p.view != view || !free || clicked) {
-            self.win.pending_keys = None;
+        if self.pending_keys.is_some_and(|p| now - p.at > SEQUENCE_TIMEOUT || p.view != view || !free || clicked) {
+            self.pending_keys = None;
         }
         if !free {
             return;
@@ -133,21 +119,35 @@ impl PdfCraftApp {
                 })
                 .collect()
         });
+        // A key something else took first this pass (the canvas's arrows, a command's chord)
+        // still cancels a waiting pair: it is in the pass's raw input, not in its events.
+        let taken_elsewhere = ctx.input(|input| {
+            // The tool keys' own letters are left out: this pass (or an earlier `logic` pass over
+            // the same input) took them itself.
+            let own = |key: &Key, modifiers: &egui::Modifiers| modifiers.is_none() && KEYS.iter().any(|(k, _)| k.contains(key));
+            input.raw.events.iter().any(|e| match e {
+                Event::Key { key, pressed: true, repeat: false, modifiers, .. } => !own(key, modifiers) && !input.events.contains(e),
+                _ => false,
+            })
+        });
+        if taken_elsewhere {
+            self.pending_keys = None;
+        }
         for (key, plain) in presses {
-            let pending = self.win.pending_keys.take();
+            let pending = self.pending_keys.take();
             if !plain {
                 continue;
             }
             let run = match pending.and_then(|p| action(&[p.first, key])) {
                 Some(done) => Some(done),
                 None if starts_pair(key) => {
-                    self.win.pending_keys = Some(Pending { first: key, at: now, view });
+                    self.pending_keys = Some(Pending { first: key, at: now, view });
                     ctx.request_repaint_after(std::time::Duration::from_secs_f64(SEQUENCE_TIMEOUT));
                     None
                 }
                 None => action(&[key]),
             };
-            if run.is_none() && self.win.pending_keys.is_none() {
+            if run.is_none() && self.pending_keys.is_none() {
                 continue;
             }
             // Taken: nothing later in this frame, nor a `logic` pass run again, sees it.
@@ -161,30 +161,33 @@ impl PdfCraftApp {
                 }
             });
             match run {
-                Some(Action::Select) => {
-                    self.win.quick_tool = QuickTool::Select;
-                    self.win.space_hand = None;
-                }
-                Some(Action::Hand) => {
-                    self.win.quick_tool = QuickTool::Hand;
-                    self.win.space_hand = None;
-                }
+                Some(Action::Select) => self.quick_tool = QuickTool::Select,
+                Some(Action::Hand) => self.quick_tool = QuickTool::Hand,
                 Some(Action::Command(id)) => {
-                    self.execute(id);
+                    self.execute(ctx, id);
                 }
                 None => {}
             }
         }
-        if space && !modified && self.win.space_hand.is_none() && self.win.quick_tool != QuickTool::Hand {
-            self.win.space_hand = Some(self.win.quick_tool);
-            self.win.quick_tool = QuickTool::Hand;
+    }
+
+    /// An Escape while the first key of a pair waits drops the pair, and that is all it does: it is
+    /// taken here, before the shell draws, so upstream's find bar (which takes an Escape nobody else
+    /// has) doesn't also close on it.
+    pub(crate) fn escape_pending_keys(&mut self, ctx: &egui::Context) {
+        if self.pending_keys.is_none() {
+            return;
+        }
+        let cancel = craft::ui::runtime::keys::with_window_intents(ctx, false, |window| window.take_exact(&craft::behavior::Intent::Cancel));
+        if cancel {
+            self.pending_keys = None;
         }
     }
 
     /// While the first key of a pair waits: which second keys finish it, at the foot of the page
     /// area ("D…  I Measure distance · L Draw a line").
     pub(crate) fn show_pending_keys(&self, ctx: &egui::Context) {
-        let Some(pending) = self.win.pending_keys else { return };
+        let Some(pending) = self.pending_keys else { return };
         let options: Vec<String> = KEYS
             .iter()
             .filter(|(k, _)| k.len() == 2 && k.first() == Some(&pending.first))

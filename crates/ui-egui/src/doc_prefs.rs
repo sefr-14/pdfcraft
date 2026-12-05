@@ -1024,10 +1024,10 @@ mod tests {
     #[test]
     fn the_app_keeps_them_in_its_settings_and_never_in_the_pdf() {
         let path = "/pdfcraft-tests/plans/a.pdf".to_string();
-        let mut app = crate::PdfCraftApp::new();
-        app.open_bytes("a.pdf", Some(path.clone()), pdf(2, Some("aa01"))).unwrap();
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.open_bytes(&egui::Context::default(), "a.pdf", Some(path.clone()), pdf(2, Some("aa01"))).unwrap();
         app.sync_doc_prefs();
-        let id = app.win.views[0].id;
+        let id = app.views[0].id;
         let before = app.session.save_bytes(id).unwrap();
         app.doc_prefs.set_rulers(id, true);
         app.doc_prefs.set_unit(id, Unit::Centimetres);
@@ -1037,20 +1037,21 @@ mod tests {
         assert_eq!(doc.can_undo(), None, "no undo step");
         assert_eq!(*app.session.save_bytes(id).unwrap(), *before, "the PDF's bytes are the same");
         assert!(app.doc_prefs.changed(), "the settings file is due a write");
-        let saved = app.persist();
+        let saved = app.settings_snapshot();
 
         // A restart: the settings come back before the file opens again.
-        let mut again = crate::PdfCraftApp::new();
-        again.restore(&saved);
-        again.open_bytes("a.pdf", Some(path), pdf(2, Some("aa01"))).unwrap();
+        let mut again = crate::PdfCraftApp::for_unit_tests();
+        again.apply_settings(&saved);
+        again.open_bytes(&egui::Context::default(), "a.pdf", Some(path), pdf(2, Some("aa01"))).unwrap();
         again.sync_doc_prefs();
-        let id = again.win.views[0].id;
+        let id = again.views[0].id;
         let state = again.doc_prefs.state(id).unwrap();
         assert_eq!(state.prefs, ViewPrefs { rulers: true, guides_shown: true, unit: Unit::Centimetres });
         assert_eq!(state.page(1).map(|g| g.y.clone()), Some(vec![123.5]));
         // Settings are untrusted: a value that isn't the store is ignored.
-        let mut odd = crate::PdfCraftApp::new();
-        odd.restore(r#"{"document_views": "everything"}"#);
+        let mut odd = crate::PdfCraftApp::for_unit_tests();
+        let (settings, _) = crate::app::settings::import_json(r#"{"document_views": "everything"}"#);
+        odd.apply_settings(&settings);
         assert_eq!(odd.doc_prefs.to_json()["docs"], json!([]));
     }
 

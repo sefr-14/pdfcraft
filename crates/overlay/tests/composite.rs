@@ -315,30 +315,33 @@ fn page_as_form_agrees_with_the_ov2_frame() {
     }
 }
 
-/// Where `page_as_form` differs from OV2 (a crop box partly outside the media box, `/UserUnit`),
-/// the overlay's rewrite gives OV2's frame. A `/Rotate` that isn't a multiple of 90 used to be a
-/// third case; both now read it as 0 (see `page_as_form_agrees_with_the_ov2_frame`).
+/// Where `page_as_form` differs from OV2 (`/UserUnit`), the overlay's rewrite gives OV2's frame.
+/// A crop box partly outside the media box was a second such case until upstream v0.23.2 clipped
+/// `page_as_form`'s box to the media box as OV2 does (#7687, SYNC.18b): it now agrees, and the
+/// rewrite must still give OV2's frame there. A `/Rotate` that isn't a multiple of 90 used to be
+/// a third case; both now read it as 0 (see `page_as_form_agrees_with_the_ov2_frame`).
 #[test]
 fn the_rewrite_gives_the_ov2_frame_where_page_as_form_differs() {
     type Edit = Box<dyn Fn(&mut Page)>;
-    let cases: [(&str, Edit); 2] = [
-        ("crop partly outside media", Box::new(|p: &mut Page| p.crop = Some([-50.0, 20.0, 300.0, 280.0]))),
-        ("user unit 2", Box::new(|p: &mut Page| p.user_unit = Some(2.0))),
+    // (case, the page, whether page_as_form alone differs from OV2)
+    let cases: [(&str, Edit, bool); 2] = [
+        ("crop partly outside media", Box::new(|p: &mut Page| p.crop = Some([-50.0, 20.0, 300.0, 280.0])), false),
+        ("user unit 2", Box::new(|p: &mut Page| p.user_unit = Some(2.0)), true),
     ];
-    for (what, edit) in cases {
+    for (what, edit, expect_differs) in cases {
         let mut page = Page::new(400.0, 300.0, "0 g 10 10 50 50 re f");
         edit(&mut page);
         let a = src(page);
         let b = src(Page::new(400.0, 300.0, "0 g 10 10 50 50 re f"));
         let (frame, _) = frame_of_page(&a, 0).expect("frame");
 
-        // page_as_form on its own disagrees with OV2 here.
+        // page_as_form on its own: disagrees with OV2 where expected, agrees where upstream fixed it.
         let mut dst = Document::new_empty();
         let (raw, _) = pdfcraft_organize::page_as_form(&mut dst, &a, 0).expect("form");
         let raw = dict(&dst, &Object::Ref(raw));
         let differs = nums(&dst, raw.get(b"BBox").expect("bbox")) != frame.visible.to_vec()
             || nums(&dst, raw.get(b"Matrix").expect("matrix")) != frame.to_display.0.to_vec();
-        assert!(differs, "{what}: page_as_form alone already matches OV2, so this case tests nothing");
+        assert_eq!(differs, expect_differs, "{what}: page_as_form alone against OV2's frame");
 
         // The overlay's form uses OV2's visible box, and its group draws it under OV2's matrix.
         let p = placement(&a, &b, &Matrix::IDENTITY, false);

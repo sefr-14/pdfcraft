@@ -1,8 +1,13 @@
 # MCP conventions
 
-Start explicitly with `pdfcraft-cli mcp [--root DIR] [--compact] [--automation-read-root DIR] [--automation-write-root DIR]`. The server uses JSON lines on
+Start explicitly with `pdfcraft-cli mcp (--root DIR | --automation-read-root DIR --automation-write-root DIR) [--compact]`. The server uses JSON lines on
 stdin/stdout, opens no port, and stops on EOF. `--root` confines all reads and writes, including
 commands invoked through the common tools. Logs stay on stderr.
+
+This fork (SYNC.18b21): the server **refuses to start unless both reads and writes are confined**,
+by `--root` or by both automation roots (below). With neither, or with only one automation root
+(even beside `--root`, since a root left out denies its access rather than falling back), it exits
+with an error naming what is missing, before it reads stdin.
 
 Supply `--root` at most once, followed by a nonempty directory path. Missing operands,
 repeated roots and another long option in place of the directory are refused before any
@@ -84,7 +89,8 @@ config works across the suite) keep the agent to the folders you give it:
   and `sign_document`.
 - Read and write access are separate. Give the same folder twice for both. A root left out grants
   none of its access: with only `--automation-read-root`, nothing can be written to disk, though
-  tools that give their result back instead of a path still do. Without either flag nothing changes.
+  tools that give their result back instead of a path still do. This fork: a server given only
+  one of the two, or neither without `--root`, does not start (see above).
 - A path is made absolute against the server's working directory, then its links are followed: a file
   (or folder) link that leads out of a root is outside it. For a file that doesn't exist yet, its
   nearest existing folder's links are followed and the rest must be plain names, so `..` below a

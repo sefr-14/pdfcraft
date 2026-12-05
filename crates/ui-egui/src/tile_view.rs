@@ -6,7 +6,7 @@
 use egui::{Align2, PointerButton, Rect, Stroke, StrokeKind, pos2, vec2};
 
 use crate::PdfCraftApp;
-use crate::canvas::{Interaction, ViewKey};
+use crate::canvas::ViewKey;
 use crate::theme::{self, Tokens};
 
 /// How the document area shows the open views (the tabs' right-click menu, View ▸ Tab view /
@@ -32,16 +32,14 @@ impl PdfCraftApp {
     /// Whether the document area shows the views as tiles now: Tile View, a document tab
     /// selected (Home and Combine files show as usual), more than one view, not full screen.
     pub fn tiled(&self) -> bool {
-        self.win.layout_mode == ViewLayout::Tiles && self.win.active.is_some() && self.win.views.len() > 1 && !self.win.full_screen
+        self.layout_mode == ViewLayout::Tiles && self.active.is_some() && self.views.len() > 1 && !self.full_screen()
     }
 
     /// Switch between Tab View and Tile View. Only the arrangement changes: no view is closed,
     /// reloaded or copied into another, and each keeps its own page, zoom and scroll position.
     pub fn set_view_layout(&mut self, layout: ViewLayout) {
-        self.win.layout_mode = layout;
-        if let Some(ctx) = &self.ctx {
-            ctx.request_repaint();
-        }
+        self.layout_mode = layout;
+        self.wake.wake();
     }
 }
 
@@ -57,7 +55,7 @@ pub(crate) fn column_width(width: f32, n: usize) -> (f32, f32) {
 /// The document area in Tile View: every view in its own column.
 pub(crate) fn area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
-    let n = app.win.views.len();
+    let n = app.views.len();
     if n == 0 {
         return;
     }
@@ -67,9 +65,9 @@ pub(crate) fn area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let rect = ui.available_rect_before_wrap();
     let (tile_w, row_w) = column_width(rect.width(), n);
     // Bring the active tile into view when it changes (a tab click, Ctrl+Tab, a duplicate).
-    let active = app.active_key();
-    let id = crate::multi_window::window_id(ui.ctx(), "tile-strip-active");
+    let active = app.active_view_key();
     let reveal = ui.data_mut(|d| {
+        let id = egui::Id::unique("tile-strip-active");
         let changed = d.get_temp::<Option<ViewKey>>(id) != Some(active);
         d.insert_temp(id, active);
         changed
@@ -97,29 +95,35 @@ pub(crate) fn area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
 /// Draw the tiles of `row`, those in `clip` only.
 fn tiles(app: &mut PdfCraftApp, ui: &mut egui::Ui, row: Rect, tile_w: f32, clip: Rect, reveal: bool, t: &Tokens) {
-    let n = app.win.views.len();
+    let n = app.views.len();
     let rects: Vec<Rect> =
         (0..n).map(|i| Rect::from_min_size(pos2(row.min.x + i as f32 * (tile_w + GAP), row.min.y), vec2(tile_w, row.height()))).collect();
-    if reveal && let Some(r) = app.win.active.and_then(|i| rects.get(i)) {
+    if reveal && let Some(r) = app.active.and_then(|i| rects.get(i)) {
         ui.scroll_to_rect(*r, Some(egui::Align::Center));
+    }
+    // Until the pass after the release: the release itself is the picking press's too.
+    if !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+        app.tile_picked = None;
     }
     activate(app, ui, &rects, clip);
     for (i, r) in rects.iter().enumerate() {
         if !r.intersects(clip) {
             continue;
         }
-        let Some(key) = app.win.views.get(i).map(|v| v.key) else { break };
-        let active = app.win.active == Some(i);
+        let Some(key) = app.views.get(i).map(|v| v.key) else { break };
+        let active = app.active == Some(i);
         let caption = Rect::from_min_size(r.min, vec2(r.width(), CAPTION));
         draw_caption(app, ui, i, key, caption, active, t);
         // Never inverted, however short the window.
         let body = Rect::from_min_max(pos2(r.min.x, (r.min.y + CAPTION).min(r.max.y)), r.max);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt(("tile", key)));
         child.set_clip_rect(body.intersect(clip));
-        let interaction = if active { Interaction::Full } else { Interaction::NavigateOnly };
-        let views = app.win.views.len();
-        crate::canvas::document_area_with(app, i, &mut child, interaction);
-        app.win.tile_frame.push(i);
+        let views = app.views.len();
+        app.navigate_only = !active || app.tile_picked == Some(i);
+        let body_rect = child.available_rect_before_wrap();
+        let _ = crate::canvas::document_area_at(app, i, body_rect, &mut child);
+        app.navigate_only = false;
+        app.tile_frame.push(i);
         if active {
             ui.painter().with_clip_rect(clip).rect_stroke(r.shrink(1.0), 0.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
         }
@@ -127,7 +131,7 @@ fn tiles(app: &mut PdfCraftApp, ui: &mut egui::Ui, row: Rect, tile_w: f32, clip:
             ui.painter().with_clip_rect(clip).vline(r.max.x + GAP / 2.0, r.y_range(), Stroke::new(GAP, t.divider));
         }
         // A tile closed itself (a snapshot's Close): the others have moved, so draw them next frame.
-        if app.win.views.len() != views {
+        if app.views.len() != views {
             ui.ctx().request_repaint();
             break;
         }
@@ -135,10 +139,9 @@ fn tiles(app: &mut PdfCraftApp, ui: &mut egui::Ui, row: Rect, tile_w: f32, clip:
 }
 
 /// A press in a tile that isn't the active one makes it active (D1), before any tile is drawn,
-/// so only one tile is ever drawn with its tools in a frame. The press only picks the tile: its
-/// pages were navigation-only when the frame before was drawn, and egui decides what a press
-/// lands on from that frame, so nothing there is selected, drawn on or placed by it. The Hand
-/// tool's press pans at once all the same: its scroll area takes the drag, not the page.
+/// so only one tile is ever drawn with its tools in a frame. The press only picks the tile: the
+/// tile stays navigation-only until the button comes up (`tile_picked`), so nothing there is
+/// selected, drawn on or placed by the press or its release. Its Hand pans at once all the same.
 fn activate(app: &mut PdfCraftApp, ui: &egui::Ui, rects: &[Rect], clip: Rect) {
     let press = ui.input(|i| {
         i.events.iter().find_map(|e| match e {
@@ -152,13 +155,16 @@ fn activate(app: &mut PdfCraftApp, ui: &egui::Ui, rects: &[Rect], clip: Rect) {
     });
     let Some(pos) = press else { return };
     // Not through a dialog, the palette, or a window or menu drawn over the tiles.
-    if app.modal_open() || app.win.palette_open || !clip.contains(pos) || ui.ctx().layer_id_at(pos) != Some(ui.layer_id()) {
+    if app.modal_open() || app.palette_open || !clip.contains(pos) || ui.ctx().layer_id_at(pos) != Some(ui.layer_id()) {
         return;
     }
     if let Some(i) = rects.iter().position(|r| r.contains(pos))
-        && i < app.win.views.len()
+        && i < app.views.len()
     {
-        app.win.active = Some(i);
+        if app.active != Some(i) {
+            app.tile_picked = Some(i);
+        }
+        app.active = Some(i);
     }
 }
 
@@ -166,7 +172,7 @@ fn activate(app: &mut PdfCraftApp, ui: &egui::Ui, rects: &[Rect], clip: Rect) {
 /// highlighted.
 fn draw_caption(app: &PdfCraftApp, ui: &mut egui::Ui, i: usize, key: ViewKey, rect: Rect, active: bool, t: &Tokens) {
     let name = crate::canvas::tab_label(app, i).unwrap_or_default();
-    let dirty = app.win.views.get(i).and_then(|v| app.session.get(v.id)).is_some_and(|d| d.dirty);
+    let dirty = app.views.get(i).and_then(|v| app.session.get(v.id)).is_some_and(|d| d.dirty);
     // Named for assistive technology; a press here picks the tile like one on its page.
     let label = if dirty { format!("{name} (edited)") } else { name.clone() };
     let resp = ui.interact(rect, ui.scope_id().with(("tile-caption", key)), egui::Sense::hover());

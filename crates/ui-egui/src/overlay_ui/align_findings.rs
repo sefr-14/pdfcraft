@@ -97,11 +97,11 @@ fn pdf(pages: &[Sheet]) -> Vec<u8> {
 }
 
 fn wizard(old: &[Sheet], new: &[Sheet]) -> (PdfCraftApp, Wizard) {
-    let mut app = PdfCraftApp::new();
-    app.set_option("language", "en").expect("language");
-    app.open_bytes("new.pdf", None, pdf(new)).expect("New opens");
-    app.open_bytes("old.pdf", None, pdf(old)).expect("Old opens");
-    let old_id = app.win.views.iter().map(|v| v.id).nth(1).expect("Old's tab");
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.set_option(&egui::Context::default(), "language", "en").expect("language");
+    app.open_bytes(&egui::Context::default(), "new.pdf", None, pdf(new)).expect("New opens");
+    app.open_bytes(&egui::Context::default(), "old.pdf", None, pdf(old)).expect("Old opens");
+    let old_id = app.views.iter().map(|v| v.id).nth(1).expect("Old's tab");
     let w = Wizard::new(&app, old_id);
     assert_eq!(w.matched_rows().len(), old.len().min(new.len()));
     (app, w)

@@ -11,9 +11,10 @@ fn harness(language: &'static str) -> Harness<'static, PdfCraftApp> {
 }
 
 fn harness_with(language: &'static str, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", language).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::inline_app();
+        app.set_option(&egui::Context::default(), "language", language).unwrap();
         setup(&mut app);
         app
     });
@@ -40,9 +41,9 @@ fn one_page() -> Vec<u8> {
     out
 }
 
-/// Click the Home card labelled `label` (the 190-point-wide one, not an All tools row).
+/// Click the Home card labelled `label` (a card, not an All tools row: see [`is_card`]).
 fn click_card(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
-    h.query_all_by_label(label).find(|n| (n.rect().width() - 190.0).abs() < 1.0).unwrap_or_else(|| panic!("{label} card")).click();
+    h.query_all_by_label(label).find(|n| is_card(n.rect())).unwrap_or_else(|| panic!("{label} card")).click();
     h.run_steps(3);
 }
 
@@ -52,13 +53,20 @@ fn assert_empty_combine(h: &Harness<'static, PdfCraftApp>) {
     let app = h.state();
     assert!(app.combine_showing(), "the Combine tab shows");
     assert!(app.combine_draft.is_empty(), "with an empty list");
-    assert_ne!(app.win.left, LeftPanel::Tool("combine"), "not the Combine tool pane");
-    h.get_by_label("Add the files to combine");
+    assert_ne!(app.left, LeftPanel::Tool("combine"), "not the Combine tool pane");
+    // Upstream's empty-state notice names itself with its text and more.
+    assert!(h.query_all_by_label_contains("Add the files to combine").next().is_some(), "the empty list's notice");
 }
 
-/// The Home cards labelled `label` (190 × 104 points), told apart from the All tools list by size.
+/// Upstream's Home cards (184 × 100 points since v0.23.2, items of the Recommended tools list)
+/// are far taller than an All tools row (30 points): told apart by height.
+fn is_card(r: egui::Rect) -> bool {
+    r.height() > 80.0 && r.width() > 150.0
+}
+
+/// The Home cards labelled `label`.
 fn cards(h: &Harness<'static, PdfCraftApp>, label: &str) -> usize {
-    h.query_all_by_label(label).filter(|n| (n.rect().width() - 190.0).abs() < 1.0 && (n.rect().height() - 104.0).abs() < 1.0).count()
+    h.query_all_by_label(label).filter(|n| is_card(n.rect())).count()
 }
 
 #[test]
@@ -76,10 +84,10 @@ fn home_recommends_combine_and_compare_instead_of_comments_and_forms() {
 #[test]
 fn the_compare_card_opens_compare_files_with_overlay() {
     let mut h = harness("en");
-    let card = h.query_all_by_label("Compare files").find(|n| (n.rect().width() - 190.0).abs() < 1.0).expect("Compare files card");
+    let card = h.query_all_by_label("Compare files").find(|n| is_card(n.rect())).expect("Compare files card");
     card.click();
     h.run_steps(3);
-    assert_eq!(h.state().win.left, LeftPanel::Tool("compare"));
+    assert_eq!(h.state().left, LeftPanel::Tool("compare"));
     h.get_by_label("Overlay two revisions");
 }
 
@@ -99,7 +107,15 @@ fn the_combine_card_opens_no_file_picker() {
     let pdf = dir.join("picked.pdf");
     std::fs::write(&pdf, one_page()).unwrap();
     let path = pdf.to_string_lossy().into_owned();
-    let mut h = harness_with("en", move |app| app.pick_override = Some(vec![path]));
+    // A picker opened now would be answered with the file, and the file would be listed.
+    let files = craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec![path.into()])]);
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(crate::support::host_with_files(files));
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app
+    });
+    h.run_steps(4);
     click_card(&mut h, "Combine files");
     h.run_steps(6);
     assert_empty_combine(&h);
@@ -120,7 +136,7 @@ fn a_pinned_combine_card_opens_the_combine_tab_too() {
 #[test]
 fn the_combine_card_keeps_an_open_combine_list() {
     let mut h = harness_with("en", |app| {
-        app.use_files(FilePurpose::Combine, vec![("one.pdf".into(), one_page()), ("two.pdf".into(), one_page())]);
+        app.use_files(&egui::Context::default(), FilePurpose::Combine, vec![("one.pdf".into(), one_page()), ("two.pdf".into(), one_page())]);
     });
     assert!(h.state().combine_showing());
     h.get_by_label("Home").click();
@@ -138,19 +154,16 @@ fn the_combine_card_keeps_an_open_combine_list() {
 #[test]
 fn other_ways_to_combine_and_other_cards_are_unchanged() {
     let mut h = harness("en");
-    h.state_mut().win.left = LeftPanel::AllTools;
+    h.state_mut().left = LeftPanel::AllTools;
     h.run_steps(3);
-    h.query_all_by_label("Combine files")
-        .find(|n| (n.rect().width() - 190.0).abs() >= 1.0 && n.rect().top() > 40.0)
-        .expect("the All tools row")
-        .click();
+    h.query_all_by_label("Combine files").find(|n| !is_card(n.rect()) && n.rect().top() > 40.0).expect("the All tools row").click();
     h.run_steps(3);
-    assert_eq!(h.state().win.left, LeftPanel::Tool("combine"));
+    assert_eq!(h.state().left, LeftPanel::Tool("combine"));
     assert!(!h.state().combine_showing());
 
     let mut h = harness("en");
     click_card(&mut h, "Organize pages");
-    assert_eq!(h.state().win.left, LeftPanel::Tool("organize"));
+    assert_eq!(h.state().left, LeftPanel::Tool("organize"));
     assert!(!h.state().combine_showing());
 }
 
