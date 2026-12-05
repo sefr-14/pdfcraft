@@ -160,12 +160,37 @@ fn automation_roots(command: &str, args: &[String]) -> Result<(Option<Arc<pdfcra
     Ok((roots, left))
 }
 
+/// This fork (SYNC.18b21): an agent's server starts only with both its reads and its writes
+/// confined. `--root` confines both. The automation roots confine each on its own, and a root left
+/// out denies that access outright rather than falling back to `--root`, so with either of them
+/// both must be given. Anything else is refused before the server starts, with what to give.
+#[cfg(feature = "mcp")]
+fn confined(command: &str, roots: Option<&pdfcraft_automation::file_access::AutomationRoots>, root: bool) -> Result<(), String> {
+    let missing: Vec<&str> = match roots {
+        Some(roots) => [("--automation-read-root", roots.read_root().is_none()), ("--automation-write-root", roots.write_root().is_none())]
+            .into_iter()
+            .filter_map(|(flag, absent)| absent.then_some(flag))
+            .collect(),
+        None if root => Vec::new(),
+        None => vec!["--automation-read-root", "--automation-write-root"],
+    };
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{command}: refusing to start with files unconfined (missing {}): give both --automation-read-root <DIR> and \
+         --automation-write-root <DIR>, or --root <DIR> for both reads and writes",
+        missing.join(" and ")
+    ))
+}
+
 #[cfg(feature = "mcp")]
 pub(crate) fn mcp(args: &[String]) -> Result<(), CliError> {
     let (roots, args) = automation_roots("mcp", args)?;
     let args = args.as_slice();
     validate_options("mcp", args, MCP_OPTIONS)?;
     let compact = args.iter().any(|a| a == "--compact");
+    confined("mcp", roots.as_deref(), flag(args, "--root").is_some())?;
     let mut auto = automation(args)?;
     if let Some(roots) = roots {
         let show = |root: Option<&Path>| root.map_or_else(|| "none".to_string(), |r| r.display().to_string());

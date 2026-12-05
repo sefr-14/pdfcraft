@@ -2,6 +2,7 @@
 //! as the Layers panel does.
 
 use egui::Pos2;
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use pdfcraft_ui_egui::PdfCraftApp;
@@ -45,13 +46,16 @@ fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, P
 }
 
 fn harness_with(pdf: Vec<u8>, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("layers.pdf", None, pdf).unwrap();
-        app.set_option("zoom", "150").unwrap();
-        setup(&mut app);
-        app
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::support::test_app(crate::support::host());
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "layers.pdf", None, pdf).unwrap();
+            app.set_option(&egui::Context::default(), "zoom", "150").unwrap();
+            setup(&mut app);
+            app
+        }
     });
     h.run_steps(6);
     h
@@ -59,7 +63,7 @@ fn harness_with(pdf: Vec<u8>, setup: impl FnOnce(&mut PdfCraftApp) + 'static) ->
 
 /// The screen position of a point given in PDF user space (y up) on the 300 × 400 page.
 fn at(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32) -> Pos2 {
-    let r = h.state().win.views[0].page_screen_rect(0).unwrap();
+    let r = h.state().views[0].page_screen_rect(0).unwrap();
     let k = r.width() / 300.0;
     r.min + egui::vec2(x * k, (400.0 - y) * k)
 }
@@ -76,7 +80,7 @@ fn click(h: &mut Harness<'static, PdfCraftApp>, p: Pos2) {
 /// Whether Red and Green are shown.
 fn shown(h: &Harness<'static, PdfCraftApp>) -> Vec<(String, bool)> {
     let s = h.state();
-    s.session.get(s.win.views[0].id).unwrap().info.layers.iter().map(|l| (l.name.clone(), l.visible)).collect()
+    s.session.get(s.views[0].id).unwrap().info.layers.iter().map(|l| (l.name.clone(), l.visible)).collect()
 }
 
 fn layers(red: bool, green: bool) -> Vec<(String, bool)> {
@@ -98,38 +102,40 @@ fn links_set_layer_visibility() {
     click(&mut h, link);
     assert_eq!(shown(&h), layers(false, false));
     let s = h.state();
-    assert!(!s.session.get(s.win.views[0].id).unwrap().dirty, "showing and hiding layers doesn't change the document");
+    assert!(!s.session.get(s.views[0].id).unwrap().dirty, "showing and hiding layers doesn't change the document");
 }
 
 #[test]
 fn push_buttons_set_layer_visibility() {
     // Both on, as the Layers panel can leave them.
-    let mut h = harness(|app| app.set_option("layer", "Green=on").unwrap());
+    let mut h = harness(|app| app.set_option(&egui::Context::default(), "layer", "Green=on").unwrap());
     assert_eq!(shown(&h), layers(true, true));
     // Turning Red on (it already is) turns Green, its radio-button partner, off.
     let button = at(&h, 70.0, 35.0);
     click(&mut h, button);
     assert_eq!(shown(&h), layers(true, false));
     let s = h.state();
-    assert!(!s.session.get(s.win.views[0].id).unwrap().dirty, "showing and hiding layers doesn't change the document");
+    assert!(!s.session.get(s.views[0].id).unwrap().dirty, "showing and hiding layers doesn't change the document");
 }
 
 #[test]
 fn layer_options_reset_to_initial_visibility() {
     // Red off and Green on: the opposite of how the file opens.
     let mut h = harness(|app| {
-        app.set_option("layer", "Red=off").unwrap();
-        app.set_option("layer", "Green=on").unwrap();
-        app.set_option("panel", "layers").unwrap();
+        app.set_option(&egui::Context::default(), "layer", "Red=off").unwrap();
+        app.set_option(&egui::Context::default(), "layer", "Green=on").unwrap();
+        app.set_option(&egui::Context::default(), "panel", "layers").unwrap();
     });
     assert_eq!(shown(&h), layers(false, true));
-    h.get_by_label("Layer options").click();
+    // The Layers panel's menu holds the catalog command (`layers.reset_visibility`, L-87).
+    // PLAN: `DockWords::default()` is assumed to give the framework's English words (`panel_menu`).
+    h.get_by_label(craft::ui::docking::DockWords::default().panel_menu.as_str()).click();
     h.run_steps(2);
     h.get_by_label("Reset to Initial Visibility").click();
     h.run_steps(3);
     assert_eq!(shown(&h), layers(true, false));
     let s = h.state();
-    let doc = s.session.get(s.win.views[0].id).unwrap();
+    let doc = s.session.get(s.views[0].id).unwrap();
     assert!(!doc.dirty, "showing and hiding layers doesn't change the document");
     assert_eq!(doc.can_undo(), None, "nor is it an edit to undo");
 }
@@ -139,22 +145,22 @@ fn layer_options_reset_to_initial_visibility() {
 /// `/Order` it presents none.
 #[test]
 fn the_layers_panel_shows_the_order_tree() {
-    let mut h = harness_with(fixture_with("/Order [[(Colours) 5 0 R]]"), |app| app.set_option("panel", "layers").unwrap());
+    let mut h = harness_with(fixture_with("/Order [[(Colours) 5 0 R]]"), |app| app.set_option(&egui::Context::default(), "panel", "layers").unwrap());
     h.run_steps(2);
-    let label = h.get_by_label("Colours").rect();
-    let red = h.get_by_label("Red").rect();
+    let label = h.get_by_role_and_label(Role::TreeItem, "Colours").rect();
+    let red = h.get_by_role_and_label(Role::TreeItem, "Red").rect();
     assert!(red.min.y > label.max.y - 1.0, "Red is listed under its label");
     assert!(h.query_by_label("Green").is_none(), "Green isn't in /Order, so it isn't presented");
     assert_eq!(shown(&h), layers(true, false), "but it is still a layer, in its state");
     // Clicking the label changes nothing; clicking Red hides it.
-    h.get_by_label("Colours").click();
+    h.get_by_role_and_label(Role::TreeItem, "Colours").click();
     h.run_steps(2);
     assert_eq!(shown(&h), layers(true, false));
-    h.get_by_label("Red").click();
+    h.get_by_role_and_label(Role::TreeItem, "Red").click();
     h.run_steps(3);
     assert_eq!(shown(&h), layers(false, false));
 
-    let h = harness(|app| app.set_option("panel", "layers").unwrap());
+    let h = harness(|app| app.set_option(&egui::Context::default(), "panel", "layers").unwrap());
     assert!(h.query_by_label("Red").is_none() && h.query_by_label("Green").is_none(), "no /Order: none presented");
     h.get_by_label("This document lists no layers to show.");
 }

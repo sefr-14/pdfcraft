@@ -35,11 +35,14 @@ fn pdf(annots: &[&str]) -> Vec<u8> {
 }
 
 fn open(bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 800.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("animate.pdf", None, bytes).expect("opens");
-        app
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 800.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "animate.pdf", None, bytes).expect("opens");
+            app
+        }
     });
     h.run_steps(4);
     h
@@ -60,7 +63,7 @@ fn push_buttons_alone_show_no_form_bar_and_a_screen_annotation_is_not_a_comment(
     let h = open(pdf(&[&a, &b, &c, SCREEN]));
     {
         let s = h.state();
-        let doc = s.session.get(s.win.views[0].id).unwrap();
+        let doc = s.session.get(s.views[0].id).unwrap();
         assert_eq!(doc.info.fields.len(), 3, "the frames are still fields");
         assert!(doc.info.fields.iter().all(|f| f.kind == pdfcraft_render::FieldKind::PushButton));
         assert!(doc.info.annotations.is_empty(), "no comments: {:?}", doc.info.annotations);

@@ -80,11 +80,12 @@ impl Setup {
     }
     fn build(self) -> Harness<'static, PdfCraftApp> {
         let Setup { source, installer, settings, delay, document } = self;
-        Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |_cc| {
-            let mut app = PdfCraftApp::new();
-            app.set_option("language", "en").unwrap();
+        Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+            crate::support::install_runtime(&cc.egui_ctx);
+            let mut app = crate::support::inline_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
             if let Some(s) = &settings {
-                app.restore(s);
+                restore(&mut app, s);
             }
             app.update_source = Some(source.clone());
             if let Some(i) = &installer {
@@ -94,7 +95,7 @@ impl Setup {
                 app.set_automatic_update_delay(d);
             }
             if document {
-                app.open_bytes("a.pdf", None, fixture()).unwrap();
+                app.open_bytes(&egui::Context::default(), "a.pdf", None, fixture()).unwrap();
             }
             app
         })
@@ -136,7 +137,7 @@ fn settle(h: &mut Harness<'static, PdfCraftApp>) {
 
 fn checked(setup: Setup) -> Harness<'static, PdfCraftApp> {
     let mut h = setup.build();
-    h.state_mut().execute("help.check_updates");
+    h.state_mut().execute(&egui::Context::default(), "help.check_updates");
     settle(&mut h);
     h
 }
@@ -196,10 +197,10 @@ fn remind_me_later_saves_each_interval_and_survives_a_restart() {
         h.get_by_label("Remind me later").click();
         h.run_steps(3);
         assert!(h.query_by_label("PDF Overlay — Update available").is_none(), "the dialog closes");
-        let saved = h.state().persist();
+        let saved = h.state().settings_snapshot();
         // A new session reads the same reminder back.
-        let mut restarted = PdfCraftApp::new();
-        restarted.restore(&saved);
+        let mut restarted = crate::support::inline_app();
+        restarted.apply_settings(&saved);
         let r = restarted.update_reminder();
         assert_eq!((r.interval, r.postponed_seq), (interval, Some(7)), "{label}");
         let until = r.postponed_until.unwrap();
@@ -219,6 +220,12 @@ fn one_week_is_the_default_and_dismissing_postpones() {
 }
 
 /// The settings of a postponed update: due (in the past) or not yet.
+/// Settings as PDF Overlay's last release saved them, read as the upgrade imports them.
+fn restore(app: &mut PdfCraftApp, json: &str) {
+    let (settings, _) = pdfcraft_ui_egui::settings::import_json(json);
+    app.apply_settings(&settings);
+}
+
 fn postponed(seq: u64, due: bool) -> String {
     let until = if due { now() - chrono::Duration::hours(1) } else { now() + chrono::Duration::days(3) };
     serde_json::json!({ "updates": { "remind_interval": "week", "postponed_seq": seq, "postponed_until": until.to_rfc3339(), "highest_seen_seq": seq } }).to_string()
@@ -330,14 +337,15 @@ fn unsaved_documents_are_asked_about_and_cancel_installs_nothing() {
     s.document = true;
     let mut h = s.build();
     h.run_steps(3);
-    assert!(h.state_mut().execute("page.rotate"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "page.rotate"));
     h.run_steps(3);
     assert!(h.state().first_dirty().is_some());
-    h.state_mut().execute("help.check_updates");
+    h.state_mut().execute(&egui::Context::default(), "help.check_updates");
     settle(&mut h);
     h.get_by_label("Update and Restart").click();
     settle(&mut h);
-    h.get_by_label_contains("Save changes to");
+    // Upstream's question names the document in its title and its message.
+    assert!(h.query_all_by_label_contains("Save changes to").next().is_some(), "the save question is asked");
     assert!(installer.handed_off.lock().unwrap().is_none(), "nothing is handed over while a question is open");
     h.get_by_label("Cancel").click();
     h.run_steps(4);
@@ -355,9 +363,9 @@ fn don_t_save_lets_the_update_proceed() {
     s.document = true;
     let mut h = s.build();
     h.run_steps(3);
-    assert!(h.state_mut().execute("page.rotate"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "page.rotate"));
     h.run_steps(3);
-    h.state_mut().execute("help.check_updates");
+    h.state_mut().execute(&egui::Context::default(), "help.check_updates");
     settle(&mut h);
     h.get_by_label("Update and Restart").click();
     settle(&mut h);
@@ -410,15 +418,16 @@ fn without_an_installer_the_offer_says_why() {
 
 #[test]
 fn without_a_source_the_command_says_updates_are_unavailable() {
-    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::inline_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
         app
     });
-    h.state_mut().execute("help.check_updates");
+    h.state_mut().execute(&egui::Context::default(), "help.check_updates");
     h.run_steps(2);
     h.get_by_label("Couldn't check for updates: updates aren't available in this version of PDF Overlay");
-    assert_eq!(h.state().last_opened_url, None, "no page is opened instead");
+    assert!(crate::support::step_collecting_urls(&mut h, 2).is_empty(), "no page is opened instead");
 }
 
 #[test]
@@ -432,13 +441,13 @@ fn the_helper_s_result_is_shown_after_a_restart() {
 
 #[test]
 fn an_installed_update_clears_its_postponement() {
-    let mut app = PdfCraftApp::new();
+    let mut app = crate::support::inline_app();
     app.set_installed_update(7);
-    app.restore(&postponed(7, false));
+    restore(&mut app, &postponed(7, false));
     assert_eq!(app.update_reminder().postponed_seq, None);
-    let mut app = PdfCraftApp::new();
+    let mut app = crate::support::inline_app();
     app.set_installed_update(6);
-    app.restore(&postponed(7, false));
+    restore(&mut app, &postponed(7, false));
     assert_eq!(app.update_reminder().postponed_seq, Some(7));
 }
 
@@ -448,7 +457,7 @@ fn spanish_has_the_approved_wording() {
         return;
     }
     let mut h = checked(Setup::new(Ok(Check::Available(offer(7)))));
-    h.state_mut().set_option("language", "es").unwrap();
+    h.state_mut().set_option(&egui::Context::default(), "language", "es").unwrap();
     h.run_steps(3);
     h.get_by_label("PDF Overlay — Actualización disponible");
     h.get_by_label("Recordármelo más tarde");

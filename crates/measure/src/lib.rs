@@ -4,9 +4,11 @@
 //! annotations use the measurement intents of line, polygon and polyline annotations (§12.5.6).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod number_format;
 pub mod presets;
 pub mod snap;
 pub mod units;
+use number_format::{Formats, NumberFormat};
 use pdfcraft_annot::{Meta, NewAnnotation, Shape, Style};
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
 use serde::Serialize;
@@ -70,6 +72,8 @@ pub struct Scale {
     pub distance_factor: f64,
     pub area_factor: f64,
     pub area_unit: String,
+    /// Decimal places of a distance. With [`Scale::formats`], those of the last distance unit
+    /// when it shows decimals (0 otherwise); the formats, not this, label the readings.
     pub precision: u8,
     pub ratio: String,
     /// This fork (OV10): lengths shown in feet and inches to the nearest `1/n` inch (`unit` is
@@ -77,6 +81,13 @@ pub struct Scale {
     /// Left out of JSON when `None`, so decimal scales report exactly what they did before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feet_inches: Option<u32>,
+    /// The number format arrays of an imported scale whose units are compound (feet and inches)
+    /// or whose values show as fractions or cut off to whole units (ISO 32000-2 §12.9.2):
+    /// readings are labelled with them, and a measurement added with this scale writes them
+    /// back. `unit`, `area_unit` and the factors are their first units'. `None` for single-unit
+    /// decimal scales, which `unit`, `area_unit` and `precision` describe.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub formats: Option<Formats>,
 }
 impl Default for Scale {
     fn default() -> Self {
@@ -90,6 +101,7 @@ impl Default for Scale {
             precision: 2,
             ratio: "1 in = 1 in".into(),
             feet_inches: None,
+            formats: None,
         }
     }
 }
@@ -105,6 +117,7 @@ impl Scale {
             precision,
             ratio: format!("1 pt = {units_per_user_unit} {unit}"),
             feet_inches: None,
+            formats: None,
         };
         out.validate()?;
         Ok(out)
@@ -174,6 +187,18 @@ impl Scale {
                 return Err(invalid("feet and inches need a scale in feet"));
             }
         }
+        if self.feet_inches.is_some() && self.formats.is_some() {
+            return Err(invalid("a scale shows feet and inches or imported number formats, not both"));
+        }
+        if let Some(formats) = &self.formats {
+            formats.validate().map_err(invalid)?;
+            if formats.y.is_some() {
+                let yf = self.y / formats.cyx;
+                if !yf.is_finite() || !(1e-12..=1e12).contains(&yf) {
+                    return Err(invalid("scale factors must be finite and between 1e-12 and 1e12"));
+                }
+            }
+        }
         Ok(())
     }
     pub fn dictionary(&self) -> Result<Dict> {
@@ -213,10 +238,34 @@ impl Scale {
                 Object::Array(vec![Object::Dict(feet), Object::Dict(inches)])
             }
         };
+        // An imported array is written as read, its first unit given this scale's label and factor.
+        let imported = |formats: &[NumberFormat], unit: &str, factor: f64| {
+            let first = formats.first().map(|f| NumberFormat { unit: unit.into(), factor, ..f.clone() });
+            Object::Array(first.iter().chain(formats.iter().skip(1)).map(NumberFormat::dictionary).collect())
+        };
         let mut d = Dict::new();
         d.set(b"Type".to_vec(), Object::name("Measure"));
         d.set(b"Subtype".to_vec(), Object::name("RL"));
         d.set(b"R".to_vec(), PdfString::text(&self.ratio));
+        if let Some(f) = &self.formats {
+            d.set(b"X".to_vec(), imported(&f.x, &self.unit, self.x));
+            match &f.y {
+                // Y keeps its own units, and the CYX that converts them to X's.
+                Some(ys) => {
+                    let unit = ys.first().map_or(self.unit.as_str(), |f| f.unit.as_str());
+                    d.set(b"Y".to_vec(), imported(ys, unit, self.y / f.cyx));
+                    d.set(b"CYX".to_vec(), Object::Real(f.cyx));
+                }
+                None if self.x != self.y => {
+                    d.set(b"Y".to_vec(), imported(&f.x, &self.unit, self.y));
+                    d.set(b"CYX".to_vec(), Object::Real(1.0));
+                }
+                None => {}
+            }
+            d.set(b"D".to_vec(), imported(&f.distance, &self.unit, self.distance_factor));
+            d.set(b"A".to_vec(), imported(&f.area, &self.area_unit, self.area_factor));
+            return Ok(d);
+        }
         d.set(b"X".to_vec(), length(&self.unit, self.x));
         if self.x != self.y {
             d.set(b"Y".to_vec(), length(&self.unit, self.y));
@@ -227,82 +276,79 @@ impl Scale {
         Ok(d)
     }
     /// Single-unit decimal scales, and feet and inches to a fraction of an inch (this fork), are
-    /// editable. Other compound or fractional and non-rectilinear imports are refused
-    /// explicitly; their dictionaries and appearance remain untouched.
+    /// editable. Other compound units, fractions and values cut off to whole units read too,
+    /// keeping their number format arrays in [`Scale::formats`] (ISO 32000-2 §12.9.2).
+    /// Non-rectilinear scales and formats that can't be shown are refused explicitly; their
+    /// dictionaries and appearance remain untouched.
     pub fn read(doc: &Document, object: &Object) -> Result<Self> {
         let o = doc.resolve(object);
         let d = o.as_dict().ok_or_else(|| invalid("invalid measure dictionary"))?;
         if d.get(b"Subtype").map(|o| doc.resolve(o)).is_some_and(|o| !matches!(*o, Object::Null) && o.as_name() != Some(b"RL")) {
             return Err(invalid("only rectilinear measurement scales are supported"));
         }
-        let format = |key: &[u8]| -> Result<(String, f64, u8, Option<u32>)> {
-            let a = doc.resolve(d.get(key).ok_or_else(|| invalid("measurement scale lacks a number format"))?);
-            let a = a.as_array().ok_or_else(|| invalid("invalid measurement number format"))?;
-            if a.len() == 2 {
-                let (unit, factor, n) = feet_and_inches(doc, a)?;
-                return Ok((unit, factor, 0, Some(n)));
-            }
-            if a.len() != 1 {
-                return Err(invalid("compound measurement units are not supported yet"));
-            }
-            let o = doc.resolve(a.first().ok_or_else(|| invalid("empty number format"))?);
-            let f = o.as_dict().ok_or_else(|| invalid("invalid number format dictionary"))?;
-            let fmt = f.get(b"F").map(|o| doc.resolve(o));
-            let precision = match fmt.as_deref().and_then(Object::as_name) {
-                Some(b"R") => 0,
-                None | Some(b"D") => {
-                    let denom = f.get(b"D").and_then(|o| doc.resolve(o).as_int()).unwrap_or(100);
-                    (0..=6).find(|p| 10_i64.pow(*p) == denom).ok_or_else(|| invalid("unsupported measurement precision"))?
-                }
-                _ => return Err(invalid("fractional measurement formats are not supported yet")),
-            };
-            Ok((
-                text(doc, f, b"U"),
-                f.get(b"C").and_then(|o| doc.resolve(o).as_f64()).ok_or_else(|| invalid("missing conversion factor"))?,
-                precision as u8,
-                None,
-            ))
+        let format = |key: &[u8]| -> Result<Vec<NumberFormat>> {
+            let a = d.get(key).ok_or_else(|| invalid("measurement scale lacks a number format"))?;
+            number_format::read(doc, a).map_err(invalid)
         };
-        let (unit, x, _, x_fraction) = format(b"X")?;
-        let y = if d.contains(b"Y") {
-            let (_, y, _, _) = format(b"Y")?;
-            y * d.get(b"CYX").and_then(|o| doc.resolve(o).as_f64()).ok_or_else(|| invalid("Y scale requires CYX for lengths and areas"))?
-        } else {
-            x
+        // The unit and factor a number format array converts to first.
+        let first = |a: &[NumberFormat]| a.first().map(|f| (f.unit.clone(), f.factor)).ok_or_else(|| invalid("empty number format"));
+        let xs = format(b"X")?;
+        let (unit, x) = first(&xs)?;
+        let ys = if d.contains(b"Y") { Some(format(b"Y")?) } else { None };
+        let (y, cyx) = match &ys {
+            Some(ys) => {
+                let cyx = d.get(b"CYX").and_then(|o| doc.resolve(o).as_f64()).ok_or_else(|| invalid("Y scale requires CYX for lengths and areas"))?;
+                (first(ys)?.1 * cyx, cyx)
+            }
+            None => (x, 1.0),
         };
-        let (distance_unit, distance_factor, precision, feet_inches) = format(b"D")?;
+        let distances = format(b"D")?;
+        let (distance_unit, distance_factor) = first(&distances)?;
         if unit != distance_unit {
             return Err(invalid("different coordinate and distance units are not supported yet"));
         }
-        if x_fraction.is_some() != feet_inches.is_some() {
-            return Err(invalid("different coordinate and distance formats are not supported yet"));
-        }
-        let (area_unit, area_factor, _, area_fraction) = format(b"A")?;
-        if area_fraction.is_some() {
-            return Err(invalid("compound area units are not supported yet"));
-        }
-        // An area in decimals of the coordinate unit's square keeps PdfCraft's decimal precision.
-        let precision = if feet_inches.is_some() { 2 } else { precision };
-        let out = Self { x, y, unit, distance_factor, area_factor, area_unit, precision, ratio: text(doc, d, b"R"), feet_inches };
+        let areas = format(b"A")?;
+        let (area_unit, area_factor) = first(&areas)?;
+        let plain = [&xs, &distances, &areas].into_iter().chain(ys.as_ref()).all(|a| number_format::plain_precision(a).is_some());
+        // The decimals a distance shows: of its only unit, or of its last one when compound.
+        let precision = number_format::plain_precision(&distances)
+            .or_else(|| {
+                distances
+                    .last()
+                    .filter(|f| f.remainder == number_format::Remainder::Decimal)
+                    .and_then(|f| u8::try_from(f.denominator.max(1).ilog10()).ok())
+            })
+            .unwrap_or(0);
+        // This fork (OV10): the feet-and-inches pattern its own scales write (X, Y and D in feet
+        // then a fraction of an inch, areas decimal) reads back as such, editable and labelled
+        // `12'-5 3/8"`; any other compound or fractional format is kept as imported.
+        let feet_inches = feet_inches_of(&distances)
+            .filter(|n| feet_inches_of(&xs) == Some(*n) && ys.as_ref().is_none_or(|ys| feet_inches_of(ys) == Some(*n)))
+            .filter(|_| number_format::plain_precision(&areas).is_some());
+        let (formats, precision) = match feet_inches {
+            Some(_) => (None, 2),
+            None => ((!plain).then_some(Formats { x: xs, y: ys, cyx, distance: distances, area: areas }), precision),
+        };
+        let out = Self { x, y, unit, distance_factor, area_factor, area_unit, precision, ratio: text(doc, d, b"R"), feet_inches, formats };
         out.validate()?;
         Ok(out)
     }
 }
 /// The fractions of an inch feet-and-inches scales may round to.
 const FRACTIONS: [u32; 6] = [2, 4, 8, 16, 32, 64];
-/// A two-element number format array for feet and inches (ISO 32000-2 §12.9.2): `ft` whose
-/// conversion factor is the scale's, then `in` with `/C 12` shown as a fraction of `1/n`
-/// inch. Returns the unit (`ft`), the factor and `n`; anything else is refused.
-fn feet_and_inches(doc: &Document, a: &[Object]) -> Result<(String, f64, u32)> {
-    let unsupported = || invalid("compound measurement units other than feet and inches are not supported yet");
-    let dict = |i: usize| a.get(i).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).ok_or_else(unsupported);
-    let (feet, inches) = (dict(0)?, dict(1)?);
-    let factor = feet.get(b"C").and_then(Object::as_f64).ok_or_else(|| invalid("missing conversion factor"))?;
-    let twelve = inches.get(b"C").and_then(Object::as_f64).is_some_and(|c| (c - 12.0).abs() < 1e-9);
-    let n = inches.int(b"D").and_then(|n| u32::try_from(n).ok()).filter(|n| FRACTIONS.contains(n));
-    match (text(doc, &feet, b"U").trim(), text(doc, &inches, b"U").trim(), inches.name(b"F"), twelve, n) {
-        ("ft", "in", Some(b"F"), true, Some(n)) => Ok(("ft".into(), factor, n)),
-        _ => Err(unsupported()),
+/// A two-element number format array for feet and inches (ISO 32000-2 §12.9.2), as this fork's
+/// scales write it: `ft`, then `in` with `/C 12` shown as a fraction of `1/n` inch. Returns `n`.
+fn feet_inches_of(a: &[NumberFormat]) -> Option<u32> {
+    match a {
+        [feet, inches]
+            if feet.unit.trim() == "ft"
+                && inches.unit.trim() == "in"
+                && inches.remainder == number_format::Remainder::Fraction
+                && (inches.factor - 12.0).abs() < 1e-9 =>
+        {
+            u32::try_from(inches.denominator).ok().filter(|n| FRACTIONS.contains(n))
+        }
+        _ => None,
     }
 }
 /// The unit of the page side of a scale ratio. The PDF keeps scales per user-space unit
@@ -404,13 +450,14 @@ pub fn reading(kind: Kind, points: &[Point], scale: &Scale) -> Result<Reading> {
     length *= scale.distance_factor;
     let value = if kind == Kind::Area { area } else { length };
     let unit = if kind == Kind::Area { scale.area_unit.clone() } else { scale.unit.clone() };
-    let label = match scale.feet_inches {
-        Some(n) if kind != Kind::Area => units::feet_inches(value, n),
-        _ => format!("{value:.precision$} {unit}", precision = usize::from(scale.precision)),
-    };
     if !value.is_finite() {
         return Err(invalid("measurement overflows its scale"));
     }
+    let label = match (&scale.formats, scale.feet_inches) {
+        (_, Some(n)) if kind != Kind::Area => units::feet_inches(value, n),
+        (Some(f), _) => number_format::format(value, if kind == Kind::Area { &f.area } else { &f.distance }),
+        _ => format!("{value:.precision$} {unit}", precision = usize::from(scale.precision)),
+    };
     Ok(Reading { kind, value, unit, label, delta_x: delta[0], delta_y: delta[1], angle: delta[1].atan2(delta[0]).to_degrees(), length, area })
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -567,7 +614,7 @@ const MAX_LISTED_BYTES: usize = 32 << 20;
 /// The bytes a listed measurement keeps in points and text.
 fn retained(m: &Measurement) -> usize {
     let s = &m.scale;
-    [m.id.len(), m.author.len(), m.label.len(), s.unit.len(), s.area_unit.len(), s.ratio.len()]
+    [m.id.len(), m.author.len(), m.label.len(), s.unit.len(), s.area_unit.len(), s.ratio.len(), s.formats.as_ref().map_or(0, Formats::held_bytes)]
         .into_iter()
         .fold(m.points.len().saturating_mul(std::mem::size_of::<Point>()), usize::saturating_add)
 }

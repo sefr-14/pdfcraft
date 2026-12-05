@@ -71,12 +71,13 @@ fn harness() -> Harness<'static, PdfCraftApp> {
 
 /// The app with document A (the active tab) and document B open.
 fn harness_with(a: Vec<u8>, b: Vec<u8>) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1500.0, 1000.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1500.0, 1000.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::inline_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
         // B first, so A (the active tab) is the second.
-        app.open_bytes("rev-b.pdf", None, b).unwrap();
-        app.open_bytes("rev-a.pdf", None, a).unwrap();
+        app.open_bytes(&egui::Context::default(), "rev-b.pdf", None, b).unwrap();
+        app.open_bytes(&egui::Context::default(), "rev-a.pdf", None, a).unwrap();
         app
     });
     h.run_steps(4);
@@ -85,7 +86,7 @@ fn harness_with(a: Vec<u8>, b: Vec<u8>) -> Harness<'static, PdfCraftApp> {
 
 /// The wizard opened on A and taken to step 4, Sheet size & Alignment.
 fn to_sheet_and_alignment(h: &mut Harness<'static, PdfCraftApp>) {
-    assert!(h.state_mut().execute("doc.overlay"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "doc.overlay"));
     h.run_steps(3);
     for _ in 0..3 {
         next(h);
@@ -129,7 +130,7 @@ fn the_toolbar_button_opens_the_wizard() {
     // B defaults to the other open document, so Next is open.
     let (a, b) = {
         let w = h.state();
-        (w.win.views[1].id, w.win.views[0].id)
+        (w.views[1].id, w.views[0].id)
     };
     assert_eq!(h.state().overlay_documents(), Some((a, Some(b))));
 }
@@ -137,8 +138,8 @@ fn the_toolbar_button_opens_the_wizard() {
 #[test]
 fn back_and_next_keep_settings_and_generate_opens_a_layered_tab() {
     let mut h = harness();
-    let sources: Vec<_> = h.state().win.views.iter().map(|v| h.state().session.get(v.id).unwrap().bytes.clone()).collect();
-    assert!(h.state_mut().execute("doc.overlay"));
+    let sources: Vec<_> = h.state().views.iter().map(|v| h.state().session.get(v.id).unwrap().bytes.clone()).collect();
+    assert!(h.state_mut().execute(&egui::Context::default(), "doc.overlay"));
     h.run_steps(3);
     h.get_by_label("1. Documents");
     next(&mut h);
@@ -175,7 +176,7 @@ fn back_and_next_keep_settings_and_generate_opens_a_layered_tab() {
     next(&mut h);
     h.get_by_label("6. Generate");
     h.get_by_label("Generate").click();
-    wait(&mut h, |app| app.win.views.len() == 3);
+    wait(&mut h, |app| app.views.len() == 3);
     let app = h.state();
     let (_, id) = app.active_ids().unwrap();
     let doc = app.session.get(id).unwrap();
@@ -185,7 +186,7 @@ fn back_and_next_keep_settings_and_generate_opens_a_layered_tab() {
     let layers: Vec<&str> = doc.info.layers.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(layers, ["Old", "New"]);
     // The sources are unchanged.
-    for (v, before) in app.win.views.iter().take(2).zip(&sources) {
+    for (v, before) in app.views.iter().take(2).zip(&sources) {
         assert_eq!(app.session.get(v.id).unwrap().bytes, *before);
     }
     h.get_by_label_contains("Created Overlay rev-a vs rev-b.pdf");
@@ -249,7 +250,7 @@ fn wizard_screenshots() {
         }
     }
     h.get_by_label("Generate").click();
-    wait(&mut h, |app| app.win.views.len() == 3);
+    wait(&mut h, |app| app.views.len() == 3);
     settle(&mut h, 20);
     h.render().unwrap().save(dir.join("step-6-done.png")).unwrap();
 }
@@ -376,15 +377,16 @@ fn text_of(h: &Harness<'static, PdfCraftApp>, label: &str) -> String {
 fn pages_step_compare_as_arrows_and_re_pairing() {
     // Renders pixels when PDFCRAFT_SHOT asks for screenshots: one wgpu device at a time.
     let _gpu = std::env::var_os("PDFCRAFT_SHOT").map(|_| crate::gpu());
-    let mut h = Harness::builder().with_size(egui::vec2(1500.0, 1000.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("new.pdf", None, sheets(7)).unwrap();
-        app.open_bytes("old.pdf", None, sheets(6)).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1500.0, 1000.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::inline_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "new.pdf", None, sheets(7)).unwrap();
+        app.open_bytes(&egui::Context::default(), "old.pdf", None, sheets(6)).unwrap();
         app
     });
     h.run_steps(4);
-    assert!(h.state_mut().execute("doc.overlay"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "doc.overlay"));
     h.run_steps(3);
     next(&mut h);
     h.get_by_label("2. Pages");
@@ -584,7 +586,7 @@ fn three_old_points_then_three_new_points() {
 #[test]
 fn expand_page_to_prevent_clipping() {
     let mut h = harness();
-    let sources: Vec<_> = h.state().win.views.iter().map(|v| h.state().session.get(v.id).unwrap().bytes.clone()).collect();
+    let sources: Vec<_> = h.state().views.iter().map(|v| h.state().session.get(v.id).unwrap().bytes.clone()).collect();
     to_sheet_and_alignment(&mut h);
     wait_for_drawings(&mut h, true);
     pick_the_box(&mut h);
@@ -613,7 +615,7 @@ fn expand_page_to_prevent_clipping() {
         (layers, sizes)
     };
     h.get_by_label("Generate").click();
-    wait(&mut h, |app| app.win.views.len() == 3);
+    wait(&mut h, |app| app.views.len() == 3);
     let (layers, sizes) = made(&h);
     assert_eq!(layers, ["Old", "New"]);
     assert_eq!(sizes.len(), 2);
@@ -625,7 +627,7 @@ fn expand_page_to_prevent_clipping() {
     h.get_by_label("Expand page to prevent clipping").click();
     h.run_steps(3);
     h.get_by_label("Generate again").click();
-    wait(&mut h, |app| app.win.views.len() == 4);
+    wait(&mut h, |app| app.views.len() == 4);
     let (layers, sizes) = made(&h);
     assert_eq!(layers, ["Old", "New"]);
     assert_eq!(sizes.len(), 2);
@@ -634,7 +636,7 @@ fn expand_page_to_prevent_clipping() {
     }
     assert!(h.query_by_label_contains("Part of B is clipped").is_none());
     let app = h.state();
-    for (v, before) in app.win.views.iter().take(2).zip(&sources) {
+    for (v, before) in app.views.iter().take(2).zip(&sources) {
         assert_eq!(app.session.get(v.id).unwrap().bytes, *before);
     }
 }
@@ -756,7 +758,7 @@ fn the_override_allows_point_alignment() {
     next(&mut h);
     h.get_by_label("6. Generate");
     h.get_by_label("Generate").click();
-    wait(&mut h, |app| app.win.views.len() == 3);
+    wait(&mut h, |app| app.views.len() == 3);
     let app = h.state();
     let (_, id) = app.active_ids().unwrap();
     let doc = app.session.get(id).unwrap();
@@ -813,7 +815,7 @@ fn equal_sheets_need_no_points() {
     next(&mut h);
     h.get_by_label("6. Generate");
     h.get_by_label("Generate").click();
-    wait(&mut h, |app| app.win.views.len() == 3);
+    wait(&mut h, |app| app.views.len() == 3);
     for page in 0..2 {
         assert_eq!(placed(&h, page, "GA"), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
         assert_eq!(placed(&h, page, "GB"), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
@@ -857,7 +859,13 @@ fn manual_nudge_survives_the_override() {
     choose_pair(&mut h, "Output page 1: Old p. 1 · New p. 1");
     // Shift X of the final nudge (its first number field), set to 1 mm.
     let (target_node, target_tree) = {
-        let field = h.query_all(egui_kittest::kittest::By::new().role(egui::accesskit::Role::SpinButton)).next().expect("Shift X field");
+        // The wizard's own: upstream's shell has number fields of its own (page, zoom). The
+        // nudge row may be scrolled below the wizard's visible part, so it is told by column.
+        let wizard = h.state().overlay_wizard_rect(&h.ctx).expect("the wizard is shown");
+        let field = h
+            .query_all(egui_kittest::kittest::By::new().role(egui::accesskit::Role::SpinButton))
+            .find(|n| wizard.x_range().contains(n.rect().center().x) && n.rect().top() > wizard.top())
+            .expect("Shift X field");
         field.accesskit_node().locate()
     };
     h.event(egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
@@ -949,7 +957,7 @@ fn fit_of_spots(h: &mut Harness<'static, PdfCraftApp>) -> [f64; 4] {
 #[test]
 fn wheel_pans_ctrl_wheel_zooms_and_nothing_selects() {
     let mut h = harness();
-    h.state_mut().set_option("animation_effects", "off").unwrap();
+    h.state_mut().set_option(&egui::Context::default(), "animation_effects", "off").unwrap();
     to_sheet_and_alignment(&mut h);
     wait_for_drawings(&mut h, false);
     let no_point = |h: &Harness<'static, PdfCraftApp>| disabled(h, "Undo last point");
@@ -1066,7 +1074,7 @@ fn sheets_with_undeclared_layer(n: usize, off: bool) -> Vec<u8> {
 
 /// From step 1 to step 6 with the default pairing and no points.
 fn to_generate(h: &mut Harness<'static, PdfCraftApp>) {
-    assert!(h.state_mut().execute("doc.overlay"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "doc.overlay"));
     h.run_steps(3);
     for _ in 0..5 {
         next(h);
@@ -1091,7 +1099,7 @@ fn undeclared_layers_shown_by_the_source_need_no_decision() {
     let mut h = harness_with(sheets_with_undeclared_layer(3, false), sheets(3));
     to_generate(&mut h);
     h.get_by_label("Generate").click();
-    wait(&mut h, |app| app.win.views.len() == 3);
+    wait(&mut h, |app| app.views.len() == 3);
     let app = h.state();
     let (_, id) = app.active_ids().unwrap();
     let doc = app.session.get(id).unwrap();
@@ -1115,7 +1123,7 @@ fn an_undeclared_layer_on_three_pages_is_one_decision() {
     h.get_by_label("Show").click();
     h.run_steps(3);
     h.get_by_label("Generate").click();
-    wait(&mut h, |app| app.win.views.len() == 3);
+    wait(&mut h, |app| app.views.len() == 3);
     let app = h.state();
     let (_, id) = app.active_ids().unwrap();
     let layers: Vec<&str> = app.session.get(id).unwrap().info.layers.iter().map(|l| l.name.as_str()).collect();
@@ -1129,7 +1137,7 @@ fn an_undeclared_layer_on_three_pages_is_one_decision() {
 #[test]
 fn a_late_preview_leaves_the_generate_list_alone() {
     let mut h = harness_with(sheets_with_undeclared_layer(3, true), sheets(3));
-    assert!(h.state_mut().execute("doc.overlay"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "doc.overlay"));
     h.run_steps(3);
     for _ in 0..4 {
         next(&mut h);
@@ -1161,7 +1169,7 @@ fn a_late_preview_leaves_the_generate_list_alone() {
     assert!(toggled(&h, "Show"));
     assert!(h.query_by_label_contains("The overlay couldn't be made").is_none());
     h.get_by_label("Generate").click();
-    wait(&mut h, |app| app.win.views.len() == 3);
+    wait(&mut h, |app| app.views.len() == 3);
     let app = h.state();
     let (_, id) = app.active_ids().unwrap();
     let layers: Vec<&str> = app.session.get(id).unwrap().info.layers.iter().map(|l| l.name.as_str()).collect();
@@ -1249,7 +1257,7 @@ fn a_ticked_pair_gets_its_own_alignment_and_the_rest_keep_the_main_one() {
     h.get_by_label("6. Generate");
     h.get_by_label("Output pages with their own alignment: 2");
     h.get_by_label("Generate").click();
-    wait(&mut h, |app| app.win.views.len() == 3);
+    wait(&mut h, |app| app.views.len() == 3);
     assert_eq!(placed(&h, 0, "GB"), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "pair 1: the main alignment (none)");
     let [a, b, c, d, e, f] = placed(&h, 1, "GB");
     assert!((a - 1.0).abs() < 1e-3 && b.abs() < 1e-3 && c.abs() < 1e-3 && (d - 1.0).abs() < 1e-3, "{a} {b} {c} {d}");

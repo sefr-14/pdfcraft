@@ -96,6 +96,12 @@ fn failing_diagnostics_preserve_render_success_and_real_text_or_file_errors() {
     assert_eq!(std::fs::read(&pdf).unwrap(), bytes.as_slice());
 }
 
+/// This fork (SYNC.18b21): the server starts only confined; the temporary folder is the root.
+#[cfg(feature = "mcp")]
+fn confined() -> [std::ffi::OsString; 2] {
+    ["--root".into(), std::env::temp_dir().into_os_string()]
+}
+
 #[cfg(feature = "mcp")]
 #[test]
 fn failing_startup_diagnostics_preserve_mcp_replies_and_protocol_output_errors() {
@@ -105,7 +111,7 @@ fn failing_startup_diagnostics_preserve_mcp_replies_and_protocol_output_errors()
         serde_json::json!({ "jsonrpc": "2.0", "id": 3, "method": "ordinary-unknown-method" }),
     ];
     let input = requests.iter().map(|request| format!("{request}\n")).collect::<String>();
-    let output = run(Command::new(BIN).arg("mcp").stdout(Stdio::piped()).stderr(full()), Some(&input));
+    let output = run(Command::new(BIN).arg("mcp").args(confined()).stdout(Stdio::piped()).stderr(full()), Some(&input));
     assert!(output.status.success(), "failed startup diagnostics must not stop stdio: {}", output.status);
     let replies: Vec<serde_json::Value> = String::from_utf8(output.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     assert_eq!(replies.len(), 3);
@@ -118,7 +124,7 @@ fn failing_startup_diagnostics_preserve_mcp_replies_and_protocol_output_errors()
     // Upstream's compact mode still reaches stdio even when its expanded diagnostic fails.
     let ping = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}\n";
     for (stderr, diagnostic_expected) in [(full(), false), (Stdio::piped(), true)] {
-        let output = run(Command::new(BIN).args(["mcp", "--compact"]).stdout(Stdio::piped()).stderr(stderr), Some(ping));
+        let output = run(Command::new(BIN).args(["mcp", "--compact"]).args(confined()).stdout(Stdio::piped()).stderr(stderr), Some(ping));
         assert!(output.status.success());
         let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(reply["id"], 4);
@@ -127,6 +133,9 @@ fn failing_startup_diagnostics_preserve_mcp_replies_and_protocol_output_errors()
             assert!(String::from_utf8_lossy(&output.stderr).contains(", compact tool list); close stdin to stop"));
         }
     }
-    let output = run(Command::new(BIN).arg("mcp").stdout(full()).stderr(full()), Some("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}\n"));
+    let output = run(
+        Command::new(BIN).arg("mcp").args(confined()).stdout(full()).stderr(full()),
+        Some("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}\n"),
+    );
     assert_eq!(output.status.code(), Some(1), "actual protocol output failure must still fail");
 }

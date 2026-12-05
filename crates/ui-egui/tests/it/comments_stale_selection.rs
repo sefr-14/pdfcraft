@@ -51,13 +51,19 @@ fn comments() -> Vec<u8> {
 }
 
 fn harness() -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("comments.pdf", None, comments()).expect("opens");
-        app.set_option("left", "closed").unwrap();
-        app.set_option("author", "Tester").unwrap();
-        app.set_option("panel", "comments").unwrap();
+    harness_on(crate::support::inline_app)
+}
+
+/// [`harness`] with the app `make` builds (a host whose file pickers answer as scripted).
+fn harness_on(make: impl FnOnce() -> PdfCraftApp + 'static) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = make();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "comments.pdf", None, comments()).expect("opens");
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+        app.set_option(&egui::Context::default(), "author", "Tester").unwrap();
+        app.set_option(&egui::Context::default(), "panel", "comments").unwrap();
         app
     });
     h.run_steps(4);
@@ -69,14 +75,14 @@ fn harness() -> Harness<'static, PdfCraftApp> {
 fn with_duplicate() -> Harness<'static, PdfCraftApp> {
     let mut h = harness();
     h.state_mut().duplicate_view(0).expect("duplicated");
-    h.state_mut().win.active = Some(0);
+    h.state_mut().active = Some(0);
     h.run_steps(3);
     h
 }
 
 /// The comments' texts, in `/Annots` order, with their object numbers.
 fn state(h: &Harness<'static, PdfCraftApp>) -> Vec<(String, Option<u32>)> {
-    let id = h.state().win.views[0].id;
+    let id = h.state().views[0].id;
     let doc = h.state().session.get(id).unwrap();
     doc.info.annotations.iter().map(|a| (a.contents.clone().unwrap_or_default(), a.object.map(|o| o.0))).collect()
 }
@@ -86,14 +92,14 @@ type Snapshot = (Vec<(String, Option<u32>)>, u64, Option<String>);
 
 /// What the document and its history are: the comments, the edit generation and Undo's label.
 fn snapshot(h: &Harness<'static, PdfCraftApp>) -> Snapshot {
-    let id = h.state().win.views[0].id;
+    let id = h.state().views[0].id;
     let doc = h.state().session.get(id).unwrap();
     (state(h), doc.edit_generation(), doc.can_undo().map(str::to_owned))
 }
 
 /// The (page, index) of the comment whose text is `text`, now.
 fn key(h: &Harness<'static, PdfCraftApp>, text: &str) -> (usize, usize) {
-    let id = h.state().win.views[0].id;
+    let id = h.state().views[0].id;
     let doc = h.state().session.get(id).unwrap();
     doc.info.annotations.iter().find(|a| a.contents.as_deref() == Some(text)).map(|a| (a.page, a.index)).unwrap_or_else(|| panic!("no {text:?}"))
 }
@@ -101,7 +107,7 @@ fn key(h: &Harness<'static, PdfCraftApp>, text: &str) -> (usize, usize) {
 /// In view `view`, select the comments `texts` as Ctrl+Click does (the last has the handles).
 fn select(h: &mut Harness<'static, PdfCraftApp>, view: usize, texts: &[&str]) {
     let keys: Vec<(usize, usize)> = texts.iter().map(|t| key(h, t)).collect();
-    let cv = &mut h.state_mut().win.views[view].comments;
+    let cv = &mut h.state_mut().views[view].session.comments;
     cv.clear_selection();
     for k in keys {
         cv.toggle(k);
@@ -111,7 +117,7 @@ fn select(h: &mut Harness<'static, PdfCraftApp>, view: usize, texts: &[&str]) {
 
 /// Make view `view` the active one and press `key` there.
 fn press(h: &mut Harness<'static, PdfCraftApp>, view: usize, key: Key) {
-    h.state_mut().win.active = Some(view);
+    h.state_mut().active = Some(view);
     h.run_steps(3);
     h.key_press(key);
     h.run_steps(4);
@@ -159,9 +165,9 @@ fn a_comment_put_back_by_undo_in_a_duplicate_tab_never_makes_the_selection_delet
         select(&mut h, 1, &["C1"]);
         press(&mut h, 1, Key::Delete);
         select(&mut h, 0, &["C2", "C4"]);
-        h.state_mut().win.active = Some(1);
+        h.state_mut().active = Some(1);
         h.run_steps(2);
-        assert!(h.state_mut().execute("edit.undo"));
+        assert!(h.state_mut().execute(&egui::Context::default(), "edit.undo"));
         h.run_steps(3);
         assert_eq!(state(&h).first().map(|(t, _)| t.as_str()), Some("C1"), "undo put C1 back first");
         let before = snapshot(&h);
@@ -176,7 +182,7 @@ fn an_automation_edit_never_makes_the_selection_delete_another() {
     for k in [Key::Delete, Key::Backspace] {
         let mut h = harness();
         select(&mut h, 0, &["C2", "C3"]);
-        let id = h.state().win.views[0].id;
+        let id = h.state().views[0].id;
         let (page, index) = key(&h, "C1");
         h.state_mut().session.apply(id, Edit::DeleteAnnotation { page, index }).expect("deleted");
         h.run_steps(3);
@@ -184,7 +190,7 @@ fn an_automation_edit_never_makes_the_selection_delete_another() {
         press(&mut h, 0, k);
         deletes_only_the_selected_or_nothing(&h, &before, &["C2", "C3", "R3"], &format!("{k:?} after an automation edit"));
         assert_eq!(snapshot(&h), before, "{k:?}: the selection was dropped, so nothing was deleted");
-        let toast = h.state().win.toast.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+        let toast = crate::support::shown_notice(&h).unwrap_or_default();
         assert!(toast.contains("selected comments were deselected"), "{k:?}: said why: {toast:?}");
     }
 }
@@ -197,10 +203,10 @@ fn a_ctrl_click_after_another_tabs_delete_adds_to_nothing_stale() {
     select(&mut h, 0, &["C2", "C3"]);
     select(&mut h, 1, &["C1"]);
     press(&mut h, 1, Key::Delete);
-    h.state_mut().win.active = Some(0);
+    h.state_mut().active = Some(0);
     h.run_steps(3);
     let c5 = key(&h, "C5");
-    h.state_mut().win.views[0].comments.toggle(c5);
+    h.state_mut().views[0].session.comments.toggle(c5);
     h.run_steps(2);
     let before = state(&h);
     press(&mut h, 0, Key::Delete);
@@ -229,13 +235,13 @@ fn undo_and_redo_in_the_same_view_never_make_the_selection_delete_another() {
     select(&mut h, 0, &["C1"]);
     press(&mut h, 0, Key::Delete);
     select(&mut h, 0, &["C2", "C3"]);
-    assert!(h.state_mut().execute("edit.undo"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "edit.undo"));
     h.run_steps(3);
     let before = snapshot(&h);
     press(&mut h, 0, Key::Delete);
     deletes_only_the_selected_or_nothing(&h, &before, &["C2", "C3", "R3"], "after Undo");
     select(&mut h, 0, &["C4"]);
-    assert!(h.state_mut().execute("edit.redo"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "edit.redo"));
     h.run_steps(3);
     let before = snapshot(&h);
     press(&mut h, 0, Key::Backspace);
@@ -249,7 +255,7 @@ fn a_selection_kept_through_the_views_own_delete_deletes_what_it_holds() {
     let mut h = harness();
     select(&mut h, 0, &["C4", "C5"]);
     let (page, index) = key(&h, "R3");
-    assert!(h.state_mut().apply_edit(Edit::DeleteAnnotation { page, index }));
+    assert!(h.state_mut().apply_edit(&egui::Context::default(), Edit::DeleteAnnotation { page, index }));
     h.run_steps(3);
     let before = state(&h);
     press(&mut h, 0, Key::Delete);
@@ -265,7 +271,7 @@ fn a_current_selection_deletes_its_comments_and_replies_as_one_undo_step() {
     select(&mut h, 0, &["C3", "C5"]);
     press(&mut h, 0, Key::Delete);
     assert_eq!(state(&h), without(&all, &["C3", "R3", "C5"]), "C3 with its reply, and C5");
-    assert!(h.state_mut().execute("edit.undo"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "edit.undo"));
     h.run_steps(3);
     assert_eq!(state(&h), all, "one undo step");
     select(&mut h, 0, &["R3"]);
@@ -279,16 +285,17 @@ fn a_current_selection_deletes_its_comments_and_replies_as_one_undo_step() {
 #[test]
 fn moving_the_selected_comments_page_drops_the_selection() {
     let bytes = pdf(2, &[(0, note("P1 first", "")), (1, note("P2 first", "")), (1, note("P2 second", ""))]);
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("two.pdf", None, bytes).expect("opens");
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::inline_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "two.pdf", None, bytes).expect("opens");
         app
     });
     h.run_steps(4);
     crate::support::settle(&mut h);
     select(&mut h, 0, &["P1 first"]);
-    assert!(h.state_mut().apply_edit(Edit::MovePages { pages: vec![0], to: 2 }));
+    assert!(h.state_mut().apply_edit(&egui::Context::default(), Edit::MovePages { pages: vec![0], to: 2 }));
     h.run_steps(3);
     let before = snapshot(&h);
     press(&mut h, 0, Key::Delete);
@@ -299,16 +306,17 @@ fn moving_the_selected_comments_page_drops_the_selection() {
 /// do) is the document's current one: the guard keeps it, and Delete deletes what it names.
 #[test]
 fn a_selection_set_before_the_first_pass_is_kept() {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("comments.pdf", None, comments()).expect("opens");
-        app.win.views[0].comments.select_only((0, 1));
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::inline_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "comments.pdf", None, comments()).expect("opens");
+        app.views[0].session.comments.select_only((0, 1));
         app
     });
     h.run_steps(4);
     let before = state(&h);
-    assert!(h.state().win.views[0].comments.selected.is_some(), "the selection survives the first pass");
+    assert!(h.state().views[0].session.comments.primary().is_some(), "the selection survives the first pass");
     press(&mut h, 0, Key::Delete);
     assert_eq!(state(&h), without(&before, &["C2"]));
 }
@@ -318,11 +326,12 @@ fn a_selection_set_before_the_first_pass_is_kept() {
 
 /// `comments()` opened with the Comments panel, then `setup` before the first pass.
 fn harness_with(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("comments.pdf", None, comments()).expect("opens");
-        app.set_option("panel", "comments").unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::inline_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "comments.pdf", None, comments()).expect("opens");
+        app.set_option(&egui::Context::default(), "panel", "comments").unwrap();
         setup(&mut app);
         app
     });
@@ -333,14 +342,14 @@ fn harness_with(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'stat
 
 /// The (page, index) of `text` in `app`'s first document, now.
 fn key_in(app: &PdfCraftApp, text: &str) -> (usize, usize) {
-    let doc = app.session.get(app.win.views[0].id).unwrap();
+    let doc = app.session.get(app.views[0].id).unwrap();
     doc.info.annotations.iter().find(|a| a.contents.as_deref() == Some(text)).map(|a| (a.page, a.index)).unwrap_or_else(|| panic!("no {text:?}"))
 }
 
 /// In view `view` of `app`, select `texts` as Ctrl+Click does.
 fn select_in(app: &mut PdfCraftApp, view: usize, texts: &[&str]) {
     let keys: Vec<(usize, usize)> = texts.iter().map(|t| key_in(app, t)).collect();
-    let cv = &mut app.win.views[view].comments;
+    let cv = &mut app.views[view].session.comments;
     cv.clear_selection();
     for k in keys {
         cv.toggle(k);
@@ -349,7 +358,7 @@ fn select_in(app: &mut PdfCraftApp, view: usize, texts: &[&str]) {
 
 /// The texts and objects of the first document's comments, before any frame (for builders).
 fn state_in(app: &PdfCraftApp) -> Vec<(String, Option<u32>)> {
-    let doc = app.session.get(app.win.views[0].id).unwrap();
+    let doc = app.session.get(app.views[0].id).unwrap();
     doc.info.annotations.iter().map(|a| (a.contents.clone().unwrap_or_default(), a.object.map(|o| o.0))).collect()
 }
 
@@ -362,7 +371,7 @@ fn a_fresh_selection_made_before_the_first_pass_deletes_what_it_names() {
         let before = state(&h);
         press(&mut h, 0, k);
         assert_eq!(state(&h), without(&before, &["C2", "C4"]), "{k:?}");
-        let mut h = harness_with(|app| app.set_option("comment", "1:2").unwrap());
+        let mut h = harness_with(|app| app.set_option(&egui::Context::default(), "comment", "1:2").unwrap());
         let before = state(&h);
         press(&mut h, 0, k);
         assert_eq!(state(&h), without(&before, &["C2"]), "{k:?} after --comment 1:2");
@@ -378,11 +387,11 @@ fn an_automation_edit_before_the_first_pass_drops_an_earlier_selection() {
         for via_option in [false, true] {
             let mut h = harness_with(move |app| {
                 if via_option {
-                    app.set_option("comment", "1:2").unwrap();
+                    app.set_option(&egui::Context::default(), "comment", "1:2").unwrap();
                 } else {
                     select_in(app, 0, &["C2"]);
                 }
-                let id = app.win.views[0].id;
+                let id = app.views[0].id;
                 let (page, index) = key_in(app, "C1");
                 app.session.apply(id, Edit::DeleteAnnotation { page, index }).expect("deleted");
             });
@@ -402,8 +411,8 @@ fn a_duplicate_tabs_delete_before_the_first_pass_never_makes_the_selection_delet
             select_in(app, 0, &["C2", "C3"]);
             app.duplicate_view(0).expect("duplicated");
             let (page, index) = key_in(app, "C1");
-            assert!(app.apply_edit(Edit::DeleteAnnotation { page, index }), "deleted in the duplicate");
-            app.win.active = Some(0);
+            assert!(app.apply_edit(&egui::Context::default(), Edit::DeleteAnnotation { page, index }), "deleted in the duplicate");
+            app.active = Some(0);
         });
         let before = snapshot(&h);
         press(&mut h, 0, k);
@@ -418,11 +427,11 @@ fn an_insertion_before_the_first_pass_never_makes_the_selection_delete_another()
     for k in [Key::Delete, Key::Backspace] {
         let mut h = harness_with(|app| {
             let (page, index) = key_in(app, "C1");
-            assert!(app.apply_edit(Edit::DeleteAnnotation { page, index }));
+            assert!(app.apply_edit(&egui::Context::default(), Edit::DeleteAnnotation { page, index }));
             select_in(app, 0, &["C2", "C4"]);
             app.duplicate_view(0).expect("duplicated");
-            assert!(app.execute("edit.undo"), "undo in the duplicate");
-            app.win.active = Some(0);
+            assert!(app.execute(&egui::Context::default(), "edit.undo"), "undo in the duplicate");
+            app.active = Some(0);
         });
         assert_eq!(state(&h).first().map(|(t, _)| t.as_str()), Some("C1"));
         let before = snapshot(&h);
@@ -437,12 +446,12 @@ fn undo_or_redo_before_the_first_pass_never_makes_the_selection_delete_another()
     for (k, redo) in [(Key::Delete, false), (Key::Backspace, false), (Key::Delete, true), (Key::Backspace, true)] {
         let mut h = harness_with(move |app| {
             let (page, index) = key_in(app, "C1");
-            assert!(app.apply_edit(Edit::DeleteAnnotation { page, index }));
+            assert!(app.apply_edit(&egui::Context::default(), Edit::DeleteAnnotation { page, index }));
             if redo {
-                assert!(app.execute("edit.undo"));
+                assert!(app.execute(&egui::Context::default(), "edit.undo"));
             }
             select_in(app, 0, &["C2", "C3"]);
-            assert!(app.execute(if redo { "edit.redo" } else { "edit.undo" }));
+            assert!(app.execute(&egui::Context::default(), if redo { "edit.redo" } else { "edit.undo" }));
         });
         let before = snapshot(&h);
         press(&mut h, 0, k);
@@ -458,7 +467,7 @@ fn the_views_own_remapped_delete_before_the_first_pass_keeps_the_selection() {
         let mut h = harness_with(|app| {
             select_in(app, 0, &["C4", "C5"]);
             let (page, index) = key_in(app, "R3");
-            assert!(app.apply_edit(Edit::DeleteAnnotation { page, index }));
+            assert!(app.apply_edit(&egui::Context::default(), Edit::DeleteAnnotation { page, index }));
             assert_eq!(state_in(app).len(), 5);
         });
         let before = state(&h);
@@ -482,23 +491,24 @@ fn spread() -> Vec<u8> {
 /// and the menu deletes the comment right-clicked, and only that one.
 #[test]
 fn the_page_menus_delete_after_an_automation_edit_deletes_only_the_comment_clicked() {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("spread.pdf", None, spread()).expect("opens");
-        app.set_option("quick", "select").unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::inline_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "spread.pdf", None, spread()).expect("opens");
+        app.set_option(&egui::Context::default(), "quick", "select").unwrap();
         app
     });
     h.run_steps(4);
     crate::support::settle(&mut h);
     select(&mut h, 0, &["Q2", "Q3"]);
-    let id = h.state().win.views[0].id;
+    let id = h.state().views[0].id;
     let (page, index) = key(&h, "Q1");
     h.state_mut().session.apply(id, Edit::DeleteAnnotation { page, index }).expect("deleted");
     h.run_steps(3);
     let before = state(&h);
     // Q4's middle, in page space (300 × 200, y up).
-    let r = h.state().win.views[0].page_screen_rect(0).expect("the page is shown");
+    let r = h.state().views[0].page_screen_rect(0).expect("the page is shown");
     let p = egui::pos2(r.left() + 194.0 / 300.0 * r.width(), r.top() + (200.0 - 90.0) / 200.0 * r.height());
     h.hover_at(p);
     h.run_steps(1);
@@ -518,12 +528,12 @@ fn the_page_menus_delete_after_an_automation_edit_deletes_only_the_comment_click
 fn cut_and_copy_with_a_stale_selection_take_nothing() {
     let mut h = harness();
     select(&mut h, 0, &["C2", "C3"]);
-    let id = h.state().win.views[0].id;
+    let id = h.state().views[0].id;
     let (page, index) = key(&h, "C1");
     h.state_mut().session.apply(id, Edit::DeleteAnnotation { page, index }).expect("deleted");
     h.run_steps(3);
     let before = snapshot(&h);
-    h.state_mut().win.active = Some(0);
+    h.state_mut().active = Some(0);
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::X);
     h.run_steps(3);
     assert_eq!(snapshot(&h), before, "Ctrl+X changes nothing");
@@ -534,15 +544,16 @@ fn cut_and_copy_with_a_stale_selection_take_nothing() {
 /// exactly it.
 #[test]
 fn a_save_keeps_the_selection() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-stale-save-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let out = dir.join("saved.pdf");
-    let mut h = harness();
-    h.state_mut().save_override = Some(out.to_string_lossy().into_owned());
+    let out = std::env::temp_dir().join(format!("pdfcraft-stale-save-{}", std::process::id())).join("saved.pdf");
+    // Save asks where (the document has no file yet): the picker answers with `out`. The scripted
+    // file service keeps what is saved in memory (upstream's test files, since v0.23.2).
+    let files = std::sync::Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec![out.clone()])]));
+    let service = std::sync::Arc::clone(&files);
+    let mut h = harness_on(move || crate::support::test_app(crate::support::host_with_files(service)));
     select(&mut h, 0, &["C2", "C4"]);
-    assert!(h.state_mut().execute("file.save"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "file.save"));
     h.run_steps(4);
-    assert!(out.exists(), "saved");
+    assert!(files.file(&out).is_some(), "saved");
     assert_eq!(group_texts(&h), ["C2", "C4"], "the selection stays after Save");
     let before = state(&h);
     press(&mut h, 0, Key::Delete);
@@ -550,13 +561,12 @@ fn a_save_keeps_the_selection() {
         state(&h).iter().map(|(t, _)| t.clone()).collect::<Vec<_>>(),
         without(&before, &["C2", "C4"]).iter().map(|(t, _)| t.clone()).collect::<Vec<_>>()
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The texts of view 0's selected comments, in list order.
 fn group_texts(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
-    let v = &h.state().win.views[0];
+    let v = &h.state().views[0];
     let doc = h.state().session.get(v.id).unwrap();
-    let keys = v.comments.selection();
+    let keys = v.session.comments.selection();
     doc.info.annotations.iter().filter(|a| keys.contains(&(a.page, a.index))).filter_map(|a| a.contents.clone()).collect()
 }

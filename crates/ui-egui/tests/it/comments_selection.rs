@@ -69,13 +69,14 @@ fn cards() -> Vec<u8> {
 }
 
 fn harness(bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("cards.pdf", None, bytes).expect("opens");
-        app.set_option("left", "closed").unwrap();
-        app.set_option("author", "Tester").unwrap();
-        app.set_option("panel", "comments").unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::inline_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "cards.pdf", None, bytes).expect("opens");
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+        app.set_option(&egui::Context::default(), "author", "Tester").unwrap();
+        app.set_option(&egui::Context::default(), "panel", "comments").unwrap();
         app
     });
     h.run_steps(4);
@@ -85,7 +86,7 @@ fn harness(bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
 
 /// The annotation whose text is `text`.
 fn annot(h: &Harness<'static, PdfCraftApp>, text: &str) -> pdfcraft_render::Annotation {
-    let id = h.state().win.views[0].id;
+    let id = h.state().views[0].id;
     let doc = h.state().session.get(id).unwrap();
     doc.info.annotations.iter().find(|a| a.contents.as_deref() == Some(text)).cloned().unwrap_or_else(|| panic!("no {text:?}"))
 }
@@ -97,34 +98,35 @@ fn group(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
 }
 
 fn group_of(h: &Harness<'static, PdfCraftApp>, view: usize) -> Vec<String> {
-    let v = &h.state().win.views[view];
+    let v = &h.state().views[view];
     let doc = h.state().session.get(v.id).unwrap();
-    let keys = v.comments.selection();
+    let keys = v.session.comments.selection();
     doc.info.annotations.iter().filter(|a| keys.contains(&(a.page, a.index))).filter_map(|a| a.contents.clone()).collect()
 }
 
 fn active(h: &Harness<'static, PdfCraftApp>) -> Option<String> {
-    let (p, i) = h.state().win.views[0].comments.selected?;
-    let id = h.state().win.views[0].id;
+    let (p, i) = h.state().views[0].session.comments.primary()?;
+    let id = h.state().views[0].id;
     let doc = h.state().session.get(id).unwrap();
     doc.info.annotations.iter().find(|a| (a.page, a.index) == (p, i)).and_then(|a| a.contents.clone())
 }
 
 fn texts(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
-    let id = h.state().win.views[0].id;
+    let id = h.state().views[0].id;
     h.state().session.get(id).unwrap().info.annotations.iter().filter_map(|a| a.contents.clone()).collect()
 }
 
-/// Click the card whose text is `text` on its header row (its author), which takes clicks on
-/// every card, the active one included (whose text and reply box are its own widgets).
+/// The card whose text is `text`: upstream's Comments panel draws each card as a tree row named
+/// "<author>: <text>" (a reply as a group inside its card's row).
+fn card_label(text: &str) -> String {
+    format!("Ada: {text}")
+}
+
+/// Click the card whose text is `text` on its row, which takes clicks on every card, the active
+/// one included (kittest clicks the row's accessibility action, with `modifiers` held).
 fn click(h: &mut Harness<'static, PdfCraftApp>, text: &str, modifiers: Modifiers) {
-    let body = h.get_by_label(text).rect();
-    let author = h
-        .query_all_by_label("Ada")
-        .filter(|n| n.rect().bottom() <= body.top() + 1.0 && (n.rect().left() - body.left()).abs() < 60.0)
-        .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
-        .unwrap_or_else(|| panic!("the header of {text:?}"));
-    author.click_modifiers(modifiers);
+    let label = card_label(text);
+    h.get_by_role_and_label(egui::accesskit::Role::TreeItem, &label).click_modifiers(modifiers);
     h.run_steps(3);
 }
 
@@ -140,7 +142,7 @@ fn a_plain_click_selects_the_card_and_shows_it_as_before() {
     click(&mut h, "Card C", Modifiers::NONE);
     assert_eq!(active(&h).as_deref(), Some("Card C"));
     assert_eq!(group(&h), ["Card C"]);
-    assert!(h.state().win.views[0].flash.is_some(), "it is shown on the page, as before");
+    assert!(h.state().views[0].session.flash.is_some(), "it is shown on the page, as before");
 }
 
 #[test]
@@ -150,7 +152,7 @@ fn with_one_card_selected_the_keys_delete_as_before() {
     h.key_press(Key::Delete);
     h.run_steps(3);
     assert!(!texts(&h).contains(&"Card C".to_string()));
-    let id = h.state().win.views[0].id;
+    let id = h.state().views[0].id;
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Delete comment"));
 }
 
@@ -164,32 +166,32 @@ fn collapse_and_expand_selected_fold_the_selected_cards_page_groups() {
     h.get_by_label("More options").click();
     h.run_steps(2);
     pick(&mut h, "Collapse selected");
-    let mut folded = h.state().win.views[0].comments.collapsed_pages.clone();
+    let mut folded = h.state().views[0].session.comments.panel.collapsed_pages.clone();
     folded.sort_unstable();
     assert_eq!(folded, [0, 1, 2], "pages 1-3, each once");
-    assert!(h.query_by_label("Card B").is_none(), "an unselected card on a folded page is hidden too");
-    h.get_by_label("Card E");
+    assert!(h.query_by_label(&card_label("Card B")).is_none(), "an unselected card on a folded page is hidden too");
+    h.get_by_label(&card_label("Card E"));
     assert_eq!(group(&h), ["Card A", "Card C", "Card D"], "the selection stays");
     // Expand selected, from the panel's "…" menu.
     h.get_by_label("More options").click();
     h.run_steps(2);
     pick(&mut h, "Expand selected");
-    assert!(h.state().win.views[0].comments.collapsed_pages.is_empty());
-    h.get_by_label("Card B");
+    assert!(h.state().views[0].session.comments.panel.collapsed_pages.is_empty());
+    h.get_by_label(&card_label("Card B"));
     // Not sorted by page: no page groups, so both are disabled.
-    h.state_mut().win.views[0].comments.sort = pdfcraft_ui_egui::comments::SortBy::Author;
+    h.state_mut().views[0].session.comments.panel.sort = craft::review::CommentSort::Author;
     h.run_steps(2);
     h.get_by_label("More options").click();
     h.run_steps(2);
     pick(&mut h, "Collapse selected");
-    assert!(h.state().win.views[0].comments.collapsed_pages.is_empty(), "disabled when sorted by author");
+    assert!(h.state().views[0].session.comments.panel.collapsed_pages.is_empty(), "disabled when sorted by author");
 }
 
 #[test]
 fn a_reply_selects_its_card() {
     let mut h = harness(cards());
     click(&mut h, "Card A", Modifiers::NONE);
-    h.get_by_label("Reply b1").click_modifiers(Modifiers::COMMAND);
+    h.get_by_label(&card_label("Reply b1")).click_modifiers(Modifiers::COMMAND);
     h.run_steps(3);
     assert_eq!(group(&h), ["Card A", "Card B"], "a click on a reply is a click on its card");
 }
@@ -201,9 +203,9 @@ fn a_shift_range_covers_cards_out_of_view() {
     let mut h = harness(pdf(150, &annots));
     click(&mut h, "Card 1", Modifiers::NONE);
     // Scroll the panel down until card 60 shows.
-    let at: Pos2 = h.get_by_label("Card 1").rect().center();
+    let at: Pos2 = h.get_by_label(&card_label("Card 1")).rect().center();
     for _ in 0..200 {
-        if h.query_by_label("Card 60").is_some() {
+        if h.query_by_label(&card_label("Card 60")).is_some() {
             break;
         }
         h.hover_at(at);
@@ -217,7 +219,7 @@ fn a_shift_range_covers_cards_out_of_view() {
         h.run_steps(2);
     }
     // Card 1 is the active card, which is always drawn; the cards between are not.
-    assert!(h.query_by_label("Card 30").is_none(), "card 30 is out of view, not drawn");
+    assert!(h.query_by_label(&card_label("Card 30")).is_none(), "card 30 is out of view, not drawn");
     click(&mut h, "Card 60", Modifiers::SHIFT);
     assert_eq!(group(&h).len(), 60);
 }
@@ -227,9 +229,9 @@ fn each_tab_keeps_its_own_selection_and_a_duplicate_starts_empty() {
     let mut h = harness(cards());
     click(&mut h, "Card A", Modifiers::NONE);
     click(&mut h, "Card C", Modifiers::COMMAND);
-    assert!(h.state_mut().execute("view.duplicate_tab"));
+    assert!(h.state_mut().execute(&egui::Context::default(), "view.duplicate_tab"));
     h.run_steps(4);
-    let views = &h.state().win.views;
+    let views = &h.state().views;
     assert_eq!(views.len(), 2);
     assert!(group_of(&h, 1).is_empty(), "a duplicate tab starts with no selection");
     assert_eq!(group_of(&h, 0).len(), 2, "the first tab keeps its own");
@@ -268,7 +270,7 @@ fn delete_and_backspace_delete_every_selected_comment_as_one_undo_step() {
         h.run_steps(3);
         assert_eq!(texts(&h), ["Card A", "Card C", "Card E"], "{key:?}: B with its replies, and D");
         assert!(group(&h).is_empty(), "{key:?}");
-        assert!(h.state_mut().execute("edit.undo"));
+        assert!(h.state_mut().execute(&egui::Context::default(), "edit.undo"));
         h.run_steps(3);
         assert_eq!(texts(&h), all, "{key:?}: one undo step brings them all back");
     }
@@ -304,7 +306,7 @@ fn choosing_a_comment_alone_replaces_the_selection() {
     click(&mut h, "Card A", Modifiers::NONE);
     click(&mut h, "Card C", Modifiers::COMMAND);
     let d = annot(&h, "Card D");
-    h.state_mut().win.views[0].comments.select_only((d.page, d.index));
+    h.state_mut().views[0].session.comments.select_only((d.page, d.index));
     h.run_steps(3);
     assert_eq!(group(&h), ["Card D"]);
 }
@@ -318,10 +320,10 @@ fn a_sort_keeps_the_selection_and_a_search_keeps_hidden_cards_selected() {
     let mut h = harness(cards());
     click(&mut h, "Card A", Modifiers::NONE);
     click(&mut h, "Card C", Modifiers::COMMAND);
-    h.state_mut().win.views[0].comments.sort = pdfcraft_ui_egui::comments::SortBy::Date;
+    h.state_mut().views[0].session.comments.panel.sort = craft::review::CommentSort::Date;
     h.run_steps(3);
     assert_eq!(group(&h), ["Card A", "Card C"]);
-    h.state_mut().win.views[0].comments.search = Some("Card C".into());
+    h.state_mut().views[0].session.comments.panel.search = "Card C".into();
     h.run_steps(3);
     assert_eq!(group(&h), ["Card A", "Card C"], "upstream keeps the hidden card selected");
 }
@@ -335,10 +337,10 @@ fn a_cards_copy_comment_selects_that_card_alone() {
     click(&mut h, "Card A", Modifiers::NONE);
     click(&mut h, "Card C", Modifiers::COMMAND);
     // Card C's own "More" button: the one on the header row just above its text.
-    let body = h.get_by_label("Card C").rect();
+    let body = h.get_by_label(&card_label("Card C")).rect();
     let more = h
         .query_all_by_label("More")
-        .filter(|n| n.rect().bottom() <= body.top() + 1.0)
+        .filter(|n| body.contains_rect(n.rect()))
         .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
         .expect("Card C's More button");
     more.click();
