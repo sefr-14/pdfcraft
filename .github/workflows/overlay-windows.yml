@@ -15,6 +15,11 @@
 # - The interface translations come from storytold/craft-i18n at the commit craft-i18n.rev pins,
 #   with PDF Overlay's own rows over them (SYNC.16); a build without them fails rather than
 #   shipping an English-only app.
+# - The interface and edited-text fonts come from storytold/craft-fonts at the commit
+#   CRAFT_FONTS_REV pins (SYNC.18c1): the Japanese, Chinese, Korean, Arabic, Hebrew, Thai, Georgian,
+#   Devanagari and symbol faces (AGENTS.md §1.4). The input is checked before anything compiles,
+#   CRAFT_FONTS_REQUIRED makes a build without it fail, and the zip carries each family's licence
+#   as licenses/OFL-<family>.txt, or nothing is uploaded.
 
 name: overlay windows build
 
@@ -36,6 +41,9 @@ env:
   # The crates this fork changes; their tests must pass before a build is uploaded.
   # Later overlay steps add their crates here.
   TEST_PACKAGES: -p pdfcraft-ui-egui -p pdfcraft-overlay
+  # The storytold/craft-fonts commit the build embeds (SYNC.18c1): the same commit upstream
+  # PdfCraft v0.23.2's ci.yml and release.yml pin. Bump it deliberately, with the check below.
+  CRAFT_FONTS_REV: b076417b5880bd4154bd22f00695b1d28c6bea83
 
 jobs:
   windows-x64:
@@ -66,11 +74,87 @@ jobs:
           path: .craft-i18n
           persist-credentials: false
 
-      - name: Embed the translations
+      # This fork (SYNC.18c1): the fonts the interface and edited PDF text need for Japanese,
+      # Chinese and the other scripts craft-fonts covers (AGENTS.md §1.4). Without them the
+      # Simplified Chinese signing test cannot draw its labels, and the zip would ship without
+      # a Japanese or Chinese face.
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-fonts
+          ref: ${{ env.CRAFT_FONTS_REV }}
+          path: .craft-fonts
+          persist-credentials: false
+
+      # Fail before compiling if the craft-fonts checkout is not the pinned commit, or misses a
+      # manifest, a font file, its checksum or its licence, or a Japanese or Simplified Chinese
+      # face. build.rs checks the manifests and the font files but not the checksums, the
+      # licences or the Japanese face, and a missing licence would otherwise surface only after
+      # a long build, or not at all.
+      - name: Check the craft-fonts input
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=.craft-fonts
+          head="$(git -C "$dir" rev-parse HEAD)"
+          if [ "$head" != "$CRAFT_FONTS_REV" ]; then
+            echo "::error::craft-fonts is at $head, not the pinned $CRAFT_FONTS_REV"
+            exit 1
+          fi
+          faces=0
+          for manifest in fonts/manifest.txt fonts/simplified-chinese-manifest.txt; do
+            if [ ! -s "$dir/$manifest" ]; then
+              echo "::error::craft-fonts $manifest is missing or empty"
+              exit 1
+            fi
+            case "$manifest" in
+              fonts/manifest.txt) need=Jpan ;;
+              *) need=Hans ;;
+            esac
+            found=0
+            while IFS= read -r line || [ -n "$line" ]; do
+              line="${line%$'\r'}"
+              case "$line" in ''|'#'*) continue ;; esac
+              IFS='|' read -ra f <<<"$line"
+              if [ "${#f[@]}" -ne 8 ]; then
+                echo "::error::craft-fonts $manifest: ${#f[@]} fields instead of 8: $line"
+                exit 1
+              fi
+              for i in "${!f[@]}"; do v="${f[$i]}"; v="${v#"${v%%[![:space:]]*}"}"; f[$i]="${v%"${v##*[![:space:]]}"}"; done
+              family="${f[0]}" file="${f[2]}" scripts="${f[3]}" licence="${f[4]}" licence_file="${f[5]}" sha="${f[6]}"
+              if [ ! -f "$dir/$file" ]; then
+                echo "::error::craft-fonts $manifest: $family: the font file $file is missing"
+                exit 1
+              fi
+              actual="$(sha256sum "$dir/$file" | cut -d' ' -f1)"
+              if [ "$actual" != "$sha" ]; then
+                echo "::error::craft-fonts $manifest: $family: $file has SHA-256 $actual, not $sha"
+                exit 1
+              fi
+              if [ "$licence" != "OFL-1.1" ]; then
+                echo "::error::craft-fonts $manifest: $family: licence $licence is not OFL-1.1"
+                exit 1
+              fi
+              if [ ! -s "$dir/$licence_file" ]; then
+                echo "::error::craft-fonts $manifest: $family: the licence file $licence_file is missing or empty"
+                exit 1
+              fi
+              case ",$scripts," in *",$need,"*) found=$((found + 1)) ;; esac
+              faces=$((faces + 1))
+            done <"$dir/$manifest"
+            if [ "$found" -eq 0 ]; then
+              echo "::error::craft-fonts $manifest has no $need face"
+              exit 1
+            fi
+          done
+          echo "craft-fonts $head: $faces faces checked (files, SHA-256, OFL-1.1 licences, Japanese and Simplified Chinese faces)"
+
+      - name: Embed the translations and fonts
         shell: bash
         run: |
           echo "CRAFT_I18N_DIR=${{ github.workspace }}\.craft-i18n" >>"$GITHUB_ENV"
           echo "CRAFT_I18N_REQUIRED=1" >>"$GITHUB_ENV"
+          echo "CRAFT_FONTS_DIR=${{ github.workspace }}\.craft-fonts" >>"$GITHUB_ENV"
+          echo "CRAFT_FONTS_REQUIRED=1" >>"$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -114,6 +198,50 @@ jobs:
           & "target\$env:TARGET\release\pdfcraft-cli.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "pdfcraft-cli --version failed with exit code $LASTEXITCODE" }
 
+      # The licence of every craft-fonts family the manifests list, as licenses/OFL-<family>.txt
+      # (NOTICE; craft-fonts docs/integration.md). Fails if a family's licence is missing, or if one
+      # family names two different licence texts, rather than shipping without it.
+      - name: Collect the font licences
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=.craft-fonts
+          out=dist/font-licences
+          rm -rf "$out"
+          mkdir -p "$out"
+          declare -A seen=()
+          for manifest in fonts/manifest.txt fonts/simplified-chinese-manifest.txt; do
+            while IFS= read -r line || [ -n "$line" ]; do
+              line="${line%$'\r'}"
+              case "$line" in ''|'#'*) continue ;; esac
+              IFS='|' read -ra f <<<"$line"
+              for i in "${!f[@]}"; do v="${f[$i]}"; v="${v#"${v%%[![:space:]]*}"}"; f[$i]="${v%"${v##*[![:space:]]}"}"; done
+              file="${f[2]}" licence_file="${f[5]}"
+              family="$(basename "$(dirname "$file")")"
+              if [ -z "$family" ] || [ "$family" = "." ] || [ ! -s "$dir/$licence_file" ]; then
+                echo "::error::craft-fonts $manifest: no licence file for $file ($licence_file)"
+                exit 1
+              fi
+              target="$out/OFL-$family.txt"
+              if [ -n "${seen[$family]:-}" ]; then
+                if ! cmp -s "$dir/$licence_file" "$target"; then
+                  echo "::error::craft-fonts family $family names two different licence texts"
+                  exit 1
+                fi
+                continue
+              fi
+              cp "$dir/$licence_file" "$target"
+              seen[$family]=1
+            done <"$dir/$manifest"
+          done
+          copied="$(find "$out" -name 'OFL-*.txt' -type f | wc -l)"
+          if [ "${#seen[@]}" -eq 0 ] || [ "$copied" -ne "${#seen[@]}" ]; then
+            echo "::error::copied $copied font licences for ${#seen[@]} families"
+            exit 1
+          fi
+          printf '%s\n' "${!seen[@]}" | sort >dist/font-families.txt
+          echo "$copied font licences: $(tr '\n' ' ' <dist/font-families.txt)"
+
       - name: Package
         shell: pwsh
         env:
@@ -145,6 +273,15 @@ jobs:
           # jpeg-encoder's licences and its IJG and SIMD notices (SYNC.18b, the owner's approval of IJG).
           New-Item -ItemType Directory -Force -Path "$lic\jpeg-encoder-0.6.1" | Out-Null
           Copy-Item licenses\jpeg-encoder-0.6.1\* "$lic\jpeg-encoder-0.6.1"
+          # Every craft-fonts family's licence (SYNC.18c1), collected and checked above.
+          # A name the zip already uses (OFL-Inter.txt and the like) must not be overwritten.
+          foreach ($f in Get-ChildItem dist\font-licences\OFL-*.txt) {
+            if (Test-Path "$lic\$($f.Name)") { throw "licenses\$($f.Name) already exists; a craft-fonts licence would overwrite it" }
+            Copy-Item $f.FullName $lic
+          }
+          foreach ($family in Get-Content dist\font-families.txt) {
+            if (-not (Test-Path "$lic\OFL-$family.txt")) { throw "the zip is missing licenses\OFL-$family.txt" }
+          }
           Copy-Item assets\app-icon\pdfcraft-document-orange.ico $dir
           Compress-Archive -Path $dir -DestinationPath "dist\$env:PACKAGE.zip" -Force
           Get-Item "dist\$env:PACKAGE.zip" | Format-Table Name, Length

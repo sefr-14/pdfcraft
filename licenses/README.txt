@@ -24,10 +24,16 @@ The Windows zip made by .github/workflows/overlay-windows.yml contains a license
   jpeg-encoder-0.6.1/      jpeg-encoder's MIT and Apache-2.0 licences and its unaltered IJG and
                            SIMD notices ((MIT OR Apache-2.0) AND IJG, owner-approved; SYNC.18b),
                            copied from storytold/craft-libs; NOTICE carries the IJG acknowledgement
+  OFL-<family>.txt         the SIL Open Font License 1.1 of each craft-fonts family the build embeds
+                           (Japanese, Chinese, Korean, Arabic, Hebrew, Thai, Georgian, Devanagari
+                           and symbol faces), named after the family's folder in craft-fonts and
+                           copied by the workflow from the craft-fonts commit it pins
+                           (CRAFT_FONTS_REV); the build fails if one is missing (SYNC.18c1)
 
 The zip's top level also has LICENSE-MIT, LICENSE-APACHE, NOTICE and LICENSE-document.txt. Only
 THIRD-PARTY-CRATES.txt and epaint_default_fonts/ are kept in this folder; the workflow copies the
-other files from where they live in the repository, so each has one source.
+other files from where they live in the repository, or from the craft-fonts checkout, so each has
+one source.
 
 Regenerate THIRD-PARTY-CRATES.txt whenever Cargo.lock or a crate's features change (after every
 upstream synchronization), with network access so cargo-about can fetch licence files a crate
