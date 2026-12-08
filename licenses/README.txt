@@ -30,6 +30,18 @@ The Windows zip made by .github/workflows/overlay-windows.yml contains a license
                            there from storytold/craft-libs; NOTICE carries the IJG acknowledgement.
                            They sit directly in licenses/, named jpeg-encoder-0.6.1-<file>.txt,
                            because the in-app updater accepts no other subfolder (SYNC.18c2)
+  option-ext-0.2.0-LICENSE-MPL-2.0.txt
+                           the Mozilla Public License 2.0 of option-ext 0.2.0 (used unmodified;
+                           owner-approved for this crate only; SYNC.18c2), from
+                           licenses/option-ext-0.2.0/
+  option-ext-0.2.0-SOURCE.txt
+                           where option-ext's exact source is (the crates.io archive, by URL and
+                           SHA-256) and how to obtain it, as MPL-2.0 section 3.2 requires
+  webpki-roots-1.0.11-LICENSE-CDLA-Permissive-2.0.txt, webpki-roots-1.0.11-SOURCE.txt
+                           the Community Data License Agreement - Permissive 2.0 of webpki-roots
+                           1.0.11 (Mozilla's root certificates, derived from CCADB data;
+                           owner-approved for this crate only; SYNC.18c2) and its source, from
+                           licenses/webpki-roots-1.0.11/
   OFL-<family>.txt         the SIL Open Font License 1.1 of each craft-fonts family the build embeds
                            (Japanese, Chinese, Korean, Arabic, Hebrew, Thai, Georgian, Devanagari
                            and symbol faces), named after the family's folder in craft-fonts and
@@ -46,12 +58,13 @@ Regenerate THIRD-PARTY-CRATES.txt whenever Cargo.lock or a crate's features chan
 upstream synchronization), with network access so cargo-about can fetch licence files a crate
 omits:
 
-  cargo install cargo-about --version 0.9.3 --locked
+  cargo install cargo-about --version 0.9.3 --locked --features cli
   cargo about generate --locked --fail -c about.toml -m apps/pdfcraft/Cargo.toml \
       -o licenses/THIRD-PARTY-CRATES.txt licenses/about.hbs
 
 pdfcraft-cli's crates are a subset of pdfcraft's (it adds only PdfCraft's own pdfcraft-automation),
 so the pdfcraft graph covers both executables; check that again with `cargo tree` if the CLI gains
 dependencies. about.toml's accepted list mirrors deny.toml plus the two font licences that
-epaint_default_fonts declares. A crate under any other licence makes the command fail: review it
-before accepting it.
+epaint_default_fonts declares, and per-crate entries accept MPL-2.0 for option-ext and
+CDLA-Permissive-2.0 for webpki-roots only (SYNC.18c2; AGENTS.md). A crate under any other licence
+makes the command fail: review it before accepting it.

@@ -75,6 +75,7 @@ notice requirement.
 | craft-update (Check for updates through GitHub) | UPD.1 | UPD.1 alone; the quit that installs an update runs through upstream's close guard |
 | ArtCraft marks in About and Home (v0.23.2) | LIC.1 | Left out: About shows PDF Overlay's own icon and a plain-text credit |
 | jpeg-encoder 0.6.1 through craft-libs' image codecs: `(MIT OR Apache-2.0) AND IJG` | The licence allowlist | IJG allowed for this crate only (owner's approval): NOTICE carries "This software is based in part on the work of the Independent JPEG Group.", and `licenses/jpeg-encoder-0.6.1/` its notices, shipped in the Windows zip as `licenses/jpeg-encoder-0.6.1-<file>.txt` (SYNC.18c2) |
+| option-ext 0.2.0 (MPL-2.0) and webpki-roots 1.0.11 (CDLA-Permissive-2.0), through craft-libs' settings and font store | The licence allowlist | Each licence allowed for that one crate only (owner's approval, SYNC.18c2): per-crate entries in `about.toml` and `deny.toml` (upstream allows both for every crate); `licenses/option-ext-0.2.0/` carries the MPL text and where its exact source is, `licenses/webpki-roots-1.0.11/` the CDLA text; NOTICE names both, and the Windows zip carries them |
 
 ## COMMENTS.1 fallback (inactive)
 
