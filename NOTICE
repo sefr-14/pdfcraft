@@ -46,6 +46,18 @@ list (author, source, license) is in ATTRIBUTION.md.
   SIMD notices from its sources are in licenses/jpeg-encoder-0.6.1/ (copied, as PhotoCraft's
   craft-libs carries them, from storytold/craft-libs at 9888a585; SOURCE.json names each file's
   source and hash). This fork (SYNC.18b): the IJG licence approved by the owner for this crate only.
+- option-ext 0.2.0 (via crates.io, through dirs-sys and dirs in craft-libs' settings) — Mozilla
+  Public License 2.0, used unmodified. Its exact source is the crates.io archive
+  https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate (SHA-256
+  04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d), available there at no
+  charge; upstream https://github.com/soc/option-ext. Licence text and source notice in
+  licenses/option-ext-0.2.0/ (in the Windows zip, licenses/option-ext-0.2.0-*.txt). This fork
+  (SYNC.18c2): MPL-2.0 approved by the owner for this crate only.
+- webpki-roots 1.0.11 (Mozilla's root certificates, via crates.io through ureq in craft-libs'
+  font store) — Community Data License Agreement - Permissive 2.0; the data is derived from the
+  Common CA Database (CCADB). Licence text in licenses/webpki-roots-1.0.11/ (in the Windows zip,
+  licenses/webpki-roots-1.0.11-LICENSE-CDLA-Permissive-2.0.txt). This fork (SYNC.18c2):
+  approved by the owner for this crate only.
 - ICU4X line-breaking data (icu_segmenter_data, via crates.io) — Unicode-3.0. Its Thai, Lao, Khmer
   and Burmese word dictionaries are compiled in for wrapping Thai text; notice below, full licence in
   licenses/ICU4X-LICENSE.txt.

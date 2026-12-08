@@ -1,0 +1,13 @@
+webpki-roots 1.0.11: Mozilla's root certificates (Community Data License Agreement - Permissive 2.0)
+
+PDF Overlay's Windows executables include the Rust crate webpki-roots 1.0.11, unmodified. It is
+pulled in through ureq by craft-font-store (storytold/craft-libs) and compiles in the root
+certificates trusted by Mozilla, generated from the Common CA Database (CCADB, https://www.ccadb.org/).
+The crate states that this data is a derived work of the CCADB data and is made available under
+the Community Data License Agreement - Permissive, Version 2.0, whose text is
+licenses/webpki-roots-1.0.11/LICENSE in the PDF Overlay repository, and
+licenses/webpki-roots-1.0.11-LICENSE-CDLA-Permissive-2.0.txt in the Windows zip.
+
+  https://static.crates.io/crates/webpki-roots/webpki-roots-1.0.11.crate
+  SHA-256 f5f280bbb2b287bc8e7de7e3852945a0ff50d1bbcb5ed42b6c7a568c546df171 (as pinned by Cargo.lock)
+  Upstream repository: https://github.com/rustls/webpki-roots

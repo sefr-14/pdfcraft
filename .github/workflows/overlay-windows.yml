@@ -20,6 +20,9 @@
 #   Devanagari and symbol faces (AGENTS.md §1.4). The input is checked before anything compiles,
 #   CRAFT_FONTS_REQUIRED makes a build without it fail, and the zip carries each family's licence
 #   as licenses/OFL-<family>.txt, or nothing is uploaded.
+# - packaging/windows/overlay-package.ps1 is the one list of what the zip holds. It checks those files
+#   before anything compiles, and the zip after packing; every path must be one the in-app updater
+#   accepts (crates/overlay-update/src/paths.rs) (SYNC.18c2).
 
 name: overlay windows build
 
@@ -119,7 +122,7 @@ jobs:
                 echo "::error::craft-fonts $manifest: ${#f[@]} fields instead of 8: $line"
                 exit 1
               fi
-              for i in "${!f[@]}"; do v="${f[$i]}"; v="${v#"${v%%[![:space:]]*}"}"; f[$i]="${v%"${v##*[![:space:]]}"}"; done
+              for i in "${!f[@]}"; do v="${f[i]}"; v="${v#"${v%%[![:space:]]*}"}"; f[i]="${v%"${v##*[![:space:]]}"}"; done
               family="${f[0]}" file="${f[2]}" scripts="${f[3]}" licence="${f[4]}" licence_file="${f[5]}" sha="${f[6]}"
               if [ ! -f "$dir/$file" ]; then
                 echo "::error::craft-fonts $manifest: $family: the font file $file is missing"
@@ -148,13 +151,66 @@ jobs:
           done
           echo "craft-fonts $head: $faces faces checked (files, SHA-256, OFL-1.1 licences, Japanese and Simplified Chinese faces)"
 
+      # The licence of every craft-fonts family the manifests list, as licenses/OFL-<family>.txt
+      # (NOTICE; craft-fonts docs/integration.md). Fails if a family's licence is missing, or if one
+      # family names two different licence texts, rather than shipping without it.
+      - name: Collect the font licences
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=.craft-fonts
+          out=dist/font-licences
+          rm -rf "$out"
+          mkdir -p "$out"
+          declare -A seen=()
+          for manifest in fonts/manifest.txt fonts/simplified-chinese-manifest.txt; do
+            while IFS= read -r line || [ -n "$line" ]; do
+              line="${line%$'\r'}"
+              case "$line" in ''|'#'*) continue ;; esac
+              IFS='|' read -ra f <<<"$line"
+              for i in "${!f[@]}"; do v="${f[i]}"; v="${v#"${v%%[![:space:]]*}"}"; f[i]="${v%"${v##*[![:space:]]}"}"; done
+              file="${f[2]}" licence_file="${f[5]}"
+              family="$(basename "$(dirname "$file")")"
+              if [ -z "$family" ] || [ "$family" = "." ] || [ ! -s "$dir/$licence_file" ]; then
+                echo "::error::craft-fonts $manifest: no licence file for $file ($licence_file)"
+                exit 1
+              fi
+              target="$out/OFL-$family.txt"
+              if [ -n "${seen[$family]:-}" ]; then
+                if ! cmp -s "$dir/$licence_file" "$target"; then
+                  echo "::error::craft-fonts family $family names two different licence texts"
+                  exit 1
+                fi
+                continue
+              fi
+              cp "$dir/$licence_file" "$target"
+              seen[$family]=1
+            done <"$dir/$manifest"
+          done
+          copied="$(find "$out" -name 'OFL-*.txt' -type f | wc -l)"
+          if [ "${#seen[@]}" -eq 0 ] || [ "$copied" -ne "${#seen[@]}" ]; then
+            echo "::error::copied $copied font licences for ${#seen[@]} families"
+            exit 1
+          fi
+          printf '%s\n' "${!seen[@]}" | sort >dist/font-families.txt
+          echo "$copied font licences: $(tr '\n' ' ' <dist/font-families.txt)"
+
+      # Fail before compiling if anything the zip must carry is missing or empty, a craft-fonts
+      # family has no licence, a zip path is one the in-app updater would refuse, or NOTICE lacks
+      # the IJG acknowledgement or option-ext's source (SYNC.18c2; packaging/windows/overlay-package.ps1).
+      - name: Check the packaging inputs
+        shell: pwsh
+        run: ./packaging/windows/overlay-package.ps1 -Mode Check
+
       - name: Embed the translations and fonts
         shell: bash
         run: |
-          echo "CRAFT_I18N_DIR=${{ github.workspace }}\.craft-i18n" >>"$GITHUB_ENV"
-          echo "CRAFT_I18N_REQUIRED=1" >>"$GITHUB_ENV"
-          echo "CRAFT_FONTS_DIR=${{ github.workspace }}\.craft-fonts" >>"$GITHUB_ENV"
-          echo "CRAFT_FONTS_REQUIRED=1" >>"$GITHUB_ENV"
+          {
+            echo "CRAFT_I18N_DIR=${{ github.workspace }}\.craft-i18n"
+            echo "CRAFT_I18N_REQUIRED=1"
+            echo "CRAFT_FONTS_DIR=${{ github.workspace }}\.craft-fonts"
+            echo "CRAFT_FONTS_REQUIRED=1"
+          } >>"$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -198,93 +254,13 @@ jobs:
           & "target\$env:TARGET\release\pdfcraft-cli.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "pdfcraft-cli --version failed with exit code $LASTEXITCODE" }
 
-      # The licence of every craft-fonts family the manifests list, as licenses/OFL-<family>.txt
-      # (NOTICE; craft-fonts docs/integration.md). Fails if a family's licence is missing, or if one
-      # family names two different licence texts, rather than shipping without it.
-      - name: Collect the font licences
-        shell: bash
-        run: |
-          set -euo pipefail
-          dir=.craft-fonts
-          out=dist/font-licences
-          rm -rf "$out"
-          mkdir -p "$out"
-          declare -A seen=()
-          for manifest in fonts/manifest.txt fonts/simplified-chinese-manifest.txt; do
-            while IFS= read -r line || [ -n "$line" ]; do
-              line="${line%$'\r'}"
-              case "$line" in ''|'#'*) continue ;; esac
-              IFS='|' read -ra f <<<"$line"
-              for i in "${!f[@]}"; do v="${f[$i]}"; v="${v#"${v%%[![:space:]]*}"}"; f[$i]="${v%"${v##*[![:space:]]}"}"; done
-              file="${f[2]}" licence_file="${f[5]}"
-              family="$(basename "$(dirname "$file")")"
-              if [ -z "$family" ] || [ "$family" = "." ] || [ ! -s "$dir/$licence_file" ]; then
-                echo "::error::craft-fonts $manifest: no licence file for $file ($licence_file)"
-                exit 1
-              fi
-              target="$out/OFL-$family.txt"
-              if [ -n "${seen[$family]:-}" ]; then
-                if ! cmp -s "$dir/$licence_file" "$target"; then
-                  echo "::error::craft-fonts family $family names two different licence texts"
-                  exit 1
-                fi
-                continue
-              fi
-              cp "$dir/$licence_file" "$target"
-              seen[$family]=1
-            done <"$dir/$manifest"
-          done
-          copied="$(find "$out" -name 'OFL-*.txt' -type f | wc -l)"
-          if [ "${#seen[@]}" -eq 0 ] || [ "$copied" -ne "${#seen[@]}" ]; then
-            echo "::error::copied $copied font licences for ${#seen[@]} families"
-            exit 1
-          fi
-          printf '%s\n' "${!seen[@]}" | sort >dist/font-families.txt
-          echo "$copied font licences: $(tr '\n' ' ' <dist/font-families.txt)"
-
+      # packaging/windows/overlay-package.ps1 lists every file the zip holds, checks them again, and
+      # reopens the zip to confirm it holds exactly those files (SYNC.18c2).
       - name: Package
         shell: pwsh
         env:
           PACKAGE: ${{ steps.name.outputs.package }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $bin = "target\$env:TARGET\release"
-          $dir = "dist\$env:PACKAGE"
-          New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          Copy-Item "$bin\pdfcraft.exe", "$bin\pdfcraft-cli.exe" $dir
-          # portable.txt beside pdfcraft.exe keeps settings, logs and recovery files in
-          # PdfCraftData\ next to the exe instead of %APPDATA%.
-          Copy-Item packaging\windows\portable.txt $dir
-          # Licences and notices the binaries need.
-          foreach ($f in 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE', 'README.md') { Copy-Item $f $dir }
-          Copy-Item assets\app-icon\LICENSE-document.txt $dir
-          # Third-party licence texts for everything compiled into the binaries (licenses/README.txt).
-          $lic = "$dir\licenses"
-          New-Item -ItemType Directory -Force -Path "$lic\epaint_default_fonts" | Out-Null
-          foreach ($f in 'licenses\README.txt', 'licenses\THIRD-PARTY-CRATES.txt', 'ATTRIBUTION.md',
-                         'assets\icons\LICENSE-lucide.txt', 'assets\fonts\OFL-Inter.txt',
-                         'assets\fonts\OFL-JetBrainsMono.txt', 'assets\fonts\OFL-DancingScript.txt',
-                         'vendor\hayro-interpret\assets\LICENSE_FOXIT',
-                         'vendor\hayro-interpret\assets\CGATS_LICENSE.txt',
-                         'licenses\ICU4X-LICENSE.txt', 'licenses\prc-rs-LICENSE.txt') { Copy-Item $f $lic }
-          Copy-Item vendor\hayro-cmap\assets\LICENSE.txt "$lic\LICENSE-adobe-cmaps.txt"
-          Copy-Item assets\app-icon\LICENSE.txt "$lic\LICENSE-app-icon.txt"
-          Copy-Item licenses\epaint_default_fonts\*.txt "$lic\epaint_default_fonts"
-          # jpeg-encoder's licences and its IJG and SIMD notices (SYNC.18b, the owner's approval of IJG).
-          New-Item -ItemType Directory -Force -Path "$lic\jpeg-encoder-0.6.1" | Out-Null
-          Copy-Item licenses\jpeg-encoder-0.6.1\* "$lic\jpeg-encoder-0.6.1"
-          # Every craft-fonts family's licence (SYNC.18c1), collected and checked above.
-          # A name the zip already uses (OFL-Inter.txt and the like) must not be overwritten.
-          foreach ($f in Get-ChildItem dist\font-licences\OFL-*.txt) {
-            if (Test-Path "$lic\$($f.Name)") { throw "licenses\$($f.Name) already exists; a craft-fonts licence would overwrite it" }
-            Copy-Item $f.FullName $lic
-          }
-          foreach ($family in Get-Content dist\font-families.txt) {
-            if (-not (Test-Path "$lic\OFL-$family.txt")) { throw "the zip is missing licenses\OFL-$family.txt" }
-          }
-          Copy-Item assets\app-icon\pdfcraft-document-orange.ico $dir
-          Compress-Archive -Path $dir -DestinationPath "dist\$env:PACKAGE.zip" -Force
-          Get-Item "dist\$env:PACKAGE.zip" | Format-Table Name, Length
+        run: ./packaging/windows/overlay-package.ps1 -Mode Package -Package $env:PACKAGE -BinDir "target/$env:TARGET/release"
 
       # The zip and its checksum go to the run's artifacts, never to a release.
       - name: Checksum for the artifact

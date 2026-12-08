@@ -24,3 +24,13 @@ ignore-build-dependencies = true
 ignore-dev-dependencies = true
 # PdfCraft's own workspace crates are covered by LICENSE-MIT, LICENSE-APACHE and NOTICE.
 private = { ignore = true }
+
+# This fork (SYNC.18c2): owner-approved licences for one crate each, never for the whole graph
+# (AGENTS.md, "Licence allowlist (fork addition)"). option-ext 0.2.0 (MPL-2.0, unmodified; source
+# notice in licenses/option-ext-0.2.0/SOURCE.txt) and webpki-roots 1.0.11 (CDLA-Permissive-2.0,
+# Mozilla's root certificates; licenses/webpki-roots-1.0.11/).
+[option-ext]
+accepted = ["MPL-2.0"]
+
+[webpki-roots]
+accepted = ["CDLA-Permissive-2.0"]
