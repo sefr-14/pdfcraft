@@ -74,7 +74,7 @@ notice requirement.
 | H for the Hand tool, Space held for a momentary Hand (v0.23.2) | KEY.1 (H Highlight, P Hand) | P for Hand in the catalog; Space-hold is upstream's momentary Hand |
 | craft-update (Check for updates through GitHub) | UPD.1 | UPD.1 alone; the quit that installs an update runs through upstream's close guard |
 | ArtCraft marks in About and Home (v0.23.2) | LIC.1 | Left out: About shows PDF Overlay's own icon and a plain-text credit |
-| jpeg-encoder 0.6.1 through craft-libs' image codecs: `(MIT OR Apache-2.0) AND IJG` | The licence allowlist | IJG allowed for this crate only (owner's approval): NOTICE carries "This software is based in part on the work of the Independent JPEG Group.", and `licenses/jpeg-encoder-0.6.1/` its notices, in the Windows zip too |
+| jpeg-encoder 0.6.1 through craft-libs' image codecs: `(MIT OR Apache-2.0) AND IJG` | The licence allowlist | IJG allowed for this crate only (owner's approval): NOTICE carries "This software is based in part on the work of the Independent JPEG Group.", and `licenses/jpeg-encoder-0.6.1/` its notices, shipped in the Windows zip as `licenses/jpeg-encoder-0.6.1-<file>.txt` (SYNC.18c2) |
 
 ## COMMENTS.1 fallback (inactive)
 
