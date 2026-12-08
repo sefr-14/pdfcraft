@@ -197,7 +197,7 @@ jobs:
 
       # Fail before compiling if anything the zip must carry is missing or empty, a craft-fonts
       # family has no licence, a zip path is one the in-app updater would refuse, or NOTICE lacks
-      # the IJG acknowledgement (SYNC.18c2; packaging/windows/overlay-package.ps1).
+      # the IJG acknowledgement or option-ext's source (SYNC.18c2; packaging/windows/overlay-package.ps1).
       - name: Check the packaging inputs
         shell: pwsh
         run: ./packaging/windows/overlay-package.ps1 -Mode Check

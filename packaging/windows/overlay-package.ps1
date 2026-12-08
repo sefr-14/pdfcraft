@@ -3,7 +3,7 @@
 # .github/workflows/overlay-windows.yml runs this twice:
 #   -Mode Check    before anything compiles: every file the zip will hold exists and is not empty,
 #                  each craft-fonts family has its licence, the zip paths are ones the updater
-#                  accepts, and NOTICE carries the IJG acknowledgement.
+#                  accepts, and NOTICE carries the IJG acknowledgement and option-ext's source.
 #   -Mode Package  after the build: the same checks, then the zip, which is reopened and must hold
 #                  exactly the expected files, at the expected sizes, under "<Package>/".
 #
@@ -65,11 +65,21 @@ $Files = @(
     @('licenses/jpeg-encoder-0.6.1/LICENSE-APACHE', 'licenses/jpeg-encoder-0.6.1-LICENSE-APACHE.txt'),
     @('licenses/jpeg-encoder-0.6.1/IJG-NOTICE.txt', 'licenses/jpeg-encoder-0.6.1-IJG-NOTICE.txt'),
     @('licenses/jpeg-encoder-0.6.1/SIMD-NOTICE.txt', 'licenses/jpeg-encoder-0.6.1-SIMD-NOTICE.txt'),
-    @('licenses/jpeg-encoder-0.6.1/SOURCE.json', 'licenses/jpeg-encoder-0.6.1-SOURCE.json.txt')
+    @('licenses/jpeg-encoder-0.6.1/SOURCE.json', 'licenses/jpeg-encoder-0.6.1-SOURCE.json.txt'),
+    # option-ext's MPL-2.0 text and where its exact source is, and webpki-roots' CDLA text (SYNC.18c2,
+    # the owner's approval of each licence for that crate only).
+    @('licenses/option-ext-0.2.0/LICENSE.txt', 'licenses/option-ext-0.2.0-LICENSE-MPL-2.0.txt'),
+    @('licenses/option-ext-0.2.0/SOURCE.txt', 'licenses/option-ext-0.2.0-SOURCE.txt'),
+    @('licenses/webpki-roots-1.0.11/LICENSE', 'licenses/webpki-roots-1.0.11-LICENSE-CDLA-Permissive-2.0.txt'),
+    @('licenses/webpki-roots-1.0.11/SOURCE.txt', 'licenses/webpki-roots-1.0.11-SOURCE.txt')
 )
 
-# The IJG licence's condition (NOTICE; SYNC.18b).
-$IjgSentence = 'This software is based in part on the work of the Independent JPEG Group.'
+# Statements NOTICE must carry: the IJG licence's condition (SYNC.18b), and where option-ext's
+# MPL-2.0 source is (MPL-2.0 section 3.2; SYNC.18c2).
+$RequiredNotices = @(
+    'This software is based in part on the work of the Independent JPEG Group.',
+    'https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate'
+)
 
 # Guard: the in-app updater refuses the whole package if any path is not one of these. This mirrors
 # is_allowed in crates/overlay-update/src/paths.rs; change both together.
@@ -140,7 +150,9 @@ foreach ($i in $items) {
 $notice = Join-Path $Root 'NOTICE'
 if (Test-Path -LiteralPath $notice -PathType Leaf) {
     $text = (Get-Content -LiteralPath $notice -Raw) -replace '\s+', ' '
-    if (-not $text.Contains($IjgSentence)) { $problems.Add("NOTICE lacks the IJG acknowledgement: $IjgSentence") }
+    foreach ($sentence in $RequiredNotices) {
+        if (-not $text.Contains($sentence)) { $problems.Add("NOTICE lacks a required statement: $sentence") }
+    }
 }
 
 if ($problems.Count -gt 0) {
