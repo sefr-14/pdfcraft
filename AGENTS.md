@@ -123,6 +123,16 @@ this fork, not a copy of upstream's, and it changes only with the owner's approv
   `deny.toml` and `about.toml` accept it, NOTICE says "This software is based in part on the work of
   the Independent JPEG Group.", and `licenses/jpeg-encoder-0.6.1/` (shipped in the Windows zip)
   carries the crate's notices. It is not an asset licence and adds nothing else to the list.
+  In the same way, as the owner approved in SYNC.18c2, for code only and for one crate each:
+  `MPL-2.0` only for `option-ext 0.2.0`, used unmodified (pulled in through dirs-sys and dirs by
+  craft-libs' craft-settings), and `CDLA-Permissive-2.0` only for `webpki-roots 1.0.11` (Mozilla's
+  root certificates, derived from CCADB data, pulled in through ureq by craft-libs' craft-font-store).
+  `deny.toml` and `about.toml` accept each for that crate alone, never for the whole graph.
+  `licenses/option-ext-0.2.0/` carries the MPL-2.0 text and `SOURCE.txt`, which gives the exact
+  source (the crates.io archive, by URL and the SHA-256 Cargo.lock pins) and how to obtain it;
+  `licenses/webpki-roots-1.0.11/` carries the CDLA text; NOTICE names both, and the Windows zip
+  carries all three files. A new version of either crate, or another crate under either licence,
+  needs the owner's approval again. Neither is an asset licence.
 - **Gates.** Before every commit, the gates in §5 below, scoped to the crates touched. Tests that
   need translations run with `CRAFT_I18N_DIR` set to a storytold/craft-i18n checkout at the commit
   in `craft-i18n.rev`.

@@ -18,7 +18,7 @@ sha256 = "cd7032ea33b71427f188e34ffb4aee9d6868a57fd196037c5c8b2be03a2a0352"
 [[document]]
 source = "NOTICE"
 destination = "NOTICE"
-sha256 = "c46d3246753c91f0ea74733960717f72009de4c54b97884c90b51a3d38109807"
+sha256 = "2e32ddfa385f477100891879b939292cea06755ec6d64765de35e22917523985"
 
 [[document]]
 source = "vendor/edit-session/LICENSE-MIT"
@@ -109,6 +109,32 @@ source = "licenses/jpeg-encoder-0.6.1/SIMD-NOTICE.txt"
 destination = "licenses/jpeg-encoder-0.6.1/SIMD-NOTICE.txt"
 sha256 = "ee36eeaa9df1f7f09c7046f428ce4a848fcf518394e63d3e2125ec261949e8ba"
 origin = "https://static.crates.io/crates/jpeg-encoder/jpeg-encoder-0.6.1.crate"
+
+# This fork (SYNC.18c2): the owner-approved licences of option-ext 0.2.0 (MPL-2.0, unmodified;
+# SOURCE.txt says where its exact source is) and webpki-roots 1.0.11 (CDLA-Permissive-2.0), each for
+# that crate only (AGENTS.md). Like the IJG notice above, they name no audited identifier: those are
+# the asset allowlist, which neither licence joins.
+[[document]]
+source = "licenses/option-ext-0.2.0/LICENSE.txt"
+destination = "licenses/option-ext-0.2.0/LICENSE.txt"
+sha256 = "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172"
+origin = "https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate#LICENSE.txt"
+
+[[document]]
+source = "licenses/option-ext-0.2.0/SOURCE.txt"
+destination = "licenses/option-ext-0.2.0/SOURCE.txt"
+sha256 = "3899185eff95d70dd679a7516e4bfee56ed64a3972506cca26ff85ff83761178"
+
+[[document]]
+source = "licenses/webpki-roots-1.0.11/LICENSE"
+destination = "licenses/webpki-roots-1.0.11/LICENSE"
+sha256 = "e271993808fec50ab29350b39539cdec611a9103f827e0aa26d61da70e2d33f8"
+origin = "https://static.crates.io/crates/webpki-roots/webpki-roots-1.0.11.crate#LICENSE"
+
+[[document]]
+source = "licenses/webpki-roots-1.0.11/SOURCE.txt"
+destination = "licenses/webpki-roots-1.0.11/SOURCE.txt"
+sha256 = "ff7967ce44d50c99d9b597ec55877599c615fa251c8c14543bf3f2faa1f67b46"
 
 [[document]]
 source = "licenses/ICU4X-LICENSE.txt"

@@ -1,0 +1,19 @@
+option-ext 0.2.0: source code and licence (Mozilla Public License 2.0)
+
+PDF Overlay's Windows executables include the Rust crate option-ext 0.2.0, unmodified. It is
+pulled in through dirs-sys and dirs by craft-settings (storytold/craft-libs). It is covered by the
+Mozilla Public License, version 2.0; the full licence text is licenses/option-ext-0.2.0/LICENSE.txt
+in the PDF Overlay repository, and licenses/option-ext-0.2.0-LICENSE-MPL-2.0.txt in the Windows zip.
+
+Source Code Form (MPL-2.0 section 3.2): the exact source compiled into the executables is the
+crate archive published on crates.io, which PDF Overlay uses without changes:
+
+  https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate
+  SHA-256 04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d
+  (the checksum Cargo.lock pins; crates.io does not change or remove published archives)
+
+It can be downloaded there at no charge. The crate's upstream repository is
+https://github.com/soc/option-ext. Its Cargo.toml names Simon Ochsenreither as author; its source
+files carry no separate copyright or licence header.
+
+The rest of PDF Overlay is not covered by the MPL; the MPL applies to option-ext's own files only.
